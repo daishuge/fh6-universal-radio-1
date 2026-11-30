@@ -113,23 +113,47 @@ void MetadataInjector::reset_cache() noexcept {
 
 namespace {
 
-// FH6's radio HUD font has no glyphs for the CJK lenticular / tortoise-shell
-// brackets YouTube titles love ("【Ado】BRAIN") and renders them as tofu.
-// Swap them for ASCII brackets before the string reaches the game; the HTTP
-// API keeps the original title.
+// Make a YouTube title displayable by FH6's radio HUD. Observed in game:
+// - The HUD font has no glyphs for the CJK lenticular / tortoise-shell
+//   brackets ("【Ado】BRAIN") nor for fullwidth forms such as "／"; both
+//   render as tofu.
+// - ASCII square brackets are eaten by the HUD's text markup: the title
+//   "フォニイ／P丸様。[歌ってみた]" showed only "フォニイ□P丸様。".
+// So: fullwidth ASCII variants (U+FF01..U+FF5E) become plain ASCII, every
+// bracket kind becomes a parenthesis ("(loading)" displays fine), and the
+// HTTP API keeps the original title.
 std::string hud_safe(std::string_view in) {
     static constexpr struct {
         std::string_view from;
         char to;
     } kMap[] = {
-        {"\xE3\x80\x90", '['}, {"\xE3\x80\x91", ']'}, // 【 】
-        {"\xE3\x80\x96", '['}, {"\xE3\x80\x97", ']'}, // 〖 〗
-        {"\xE3\x80\x94", '['}, {"\xE3\x80\x95", ']'}, // 〔 〕
-        {"\xEF\xBC\xBB", '['}, {"\xEF\xBC\xBD", ']'}, // ［ ］
+        {"\xE3\x80\x90", '('}, {"\xE3\x80\x91", ')'}, // 【 】
+        {"\xE3\x80\x96", '('}, {"\xE3\x80\x97", ')'}, // 〖 〗
+        {"\xE3\x80\x94", '('}, {"\xE3\x80\x95", ')'}, // 〔 〕
+        {"\xE3\x80\x98", '('}, {"\xE3\x80\x99", ')'}, // 〘 〙
+        {"\xE3\x80\x9A", '('}, {"\xE3\x80\x9B", ')'}, // 〚 〛
+        {"\xE3\x80\x80", ' '},                        // ideographic space
     };
     std::string out;
     out.reserve(in.size());
     for (std::size_t i = 0; i < in.size();) {
+        const auto b0 = static_cast<unsigned char>(in[i]);
+        // Fullwidth ASCII variants: U+FF01..FF3F = EF BC 81..BF,
+        // U+FF40..FF5E = EF BD 80..9E. Codepoint - 0xFEE0 is the ASCII char.
+        if (b0 == 0xEF && i + 2 < in.size()) {
+            const auto b1 = static_cast<unsigned char>(in[i + 1]);
+            const auto b2 = static_cast<unsigned char>(in[i + 2]);
+            if (b1 == 0xBC && b2 >= 0x81 && b2 <= 0xBF) {
+                out.push_back(static_cast<char>(0x20 + (b2 - 0x80)));
+                i += 3;
+                continue;
+            }
+            if (b1 == 0xBD && b2 >= 0x80 && b2 <= 0x9E) {
+                out.push_back(static_cast<char>(0x60 + (b2 - 0x80)));
+                i += 3;
+                continue;
+            }
+        }
         bool replaced = false;
         for (const auto& m : kMap) {
             if (in.substr(i, m.from.size()) == m.from) {
@@ -140,6 +164,11 @@ std::string hud_safe(std::string_view in) {
             }
         }
         if (!replaced) out.push_back(in[i++]);
+    }
+    // The HUD treats [..] and {..} as markup; show them as parentheses.
+    for (auto& c : out) {
+        if (c == '[' || c == '{') c = '(';
+        else if (c == ']' || c == '}') c = ')';
     }
     return out;
 }
