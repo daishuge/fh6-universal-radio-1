@@ -111,8 +111,47 @@ void MetadataInjector::reset_cache() noexcept {
     last_artist_.clear();
 }
 
-bool MetadataInjector::update(std::string_view title, std::string_view artist) noexcept {
+namespace {
+
+// FH6's radio HUD font has no glyphs for the CJK lenticular / tortoise-shell
+// brackets YouTube titles love ("【Ado】BRAIN") and renders them as tofu.
+// Swap them for ASCII brackets before the string reaches the game; the HTTP
+// API keeps the original title.
+std::string hud_safe(std::string_view in) {
+    static constexpr struct {
+        std::string_view from;
+        char to;
+    } kMap[] = {
+        {"\xE3\x80\x90", '['}, {"\xE3\x80\x91", ']'}, // 【 】
+        {"\xE3\x80\x96", '['}, {"\xE3\x80\x97", ']'}, // 〖 〗
+        {"\xE3\x80\x94", '['}, {"\xE3\x80\x95", ']'}, // 〔 〕
+        {"\xEF\xBC\xBB", '['}, {"\xEF\xBC\xBD", ']'}, // ［ ］
+    };
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();) {
+        bool replaced = false;
+        for (const auto& m : kMap) {
+            if (in.substr(i, m.from.size()) == m.from) {
+                out.push_back(m.to);
+                i += m.from.size();
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) out.push_back(in[i++]);
+    }
+    return out;
+}
+
+} // namespace
+
+bool MetadataInjector::update(std::string_view raw_title, std::string_view raw_artist) noexcept {
     if (!body_) return false;
+    const std::string title_s  = hud_safe(raw_title);
+    const std::string artist_s = hud_safe(raw_artist);
+    const std::string_view title{title_s};
+    const std::string_view artist{artist_s};
     if (title == last_title_ && artist == last_artist_) return true;
 
     bool ok = true;
