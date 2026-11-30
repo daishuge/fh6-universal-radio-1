@@ -728,6 +728,9 @@ struct HttpServer::Impl {
             WSACleanup();
             return;
         }
+        // Winsock sockets are inheritable by default; keep yt-dlp/ffmpeg (spawned
+        // with bInheritHandles=TRUE) from holding our listener open.
+        SetHandleInformation(reinterpret_cast<HANDLE>(srv_sock), HANDLE_FLAG_INHERIT, 0);
         BOOL yes = TRUE;
         setsockopt(srv_sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes),
                    sizeof(yes));
@@ -768,6 +771,11 @@ struct HttpServer::Impl {
 
             SOCKET client = accept(srv_sock, nullptr, nullptr);
             if (client == INVALID_SOCKET) continue;
+            // A transport route (next/previous/seek/play) may spawn yt-dlp or
+            // ffmpeg while this request is open. An inherited copy of the
+            // socket would keep the connection open until that child exits, so
+            // clients waiting for close hang for the whole download.
+            SetHandleInformation(reinterpret_cast<HANDLE>(client), HANDLE_FLAG_INHERIT, 0);
             handle(client);
             closesocket(client);
         }
