@@ -623,7 +623,13 @@ void ControlLoop::push_metadata() noexcept {
     if (!has_current_artwork_url || info.artwork_url != current_artwork_url) {
         current_artwork_url = info.artwork_url;
         has_current_artwork_url = true;
-        TextureInjector::instance().update_artwork_url(current_artwork_url);
+        // YouTube Music shows its logo for every track instead of a cover:
+        // YouTube thumbnails arrive in mixed formats (webp fails to decode and
+        // fell back to the generic bars) and the HUD looked inconsistent.
+        // Still re-applied on every track change, since the game may rebuild
+        // the HUD texture for a new song.
+        TextureInjector::instance().update_artwork_url(
+            a->name() == "youtube_music" ? std::string{"asset:ytm_logo.png"} : current_artwork_url);
     }
 
     // if the texture is currently downloading/converting, abort function early

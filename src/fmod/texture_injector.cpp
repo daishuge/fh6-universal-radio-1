@@ -78,7 +78,25 @@ void TextureInjector::update_artwork_url(const std::string& url) {
             bool has_valid_source = false;
             bool is_default_artwork = false;
 
-            if (!url.empty()) {
+            // "asset:<file>" names a bundled image under fh6-radio/assets
+            // (e.g. the source logo) instead of a download URL. It is drawn
+            // like the default artwork: full square, no border.
+            constexpr std::string_view kAssetPrefix = "asset:";
+            if (url.rfind(kAssetPrefix, 0) == 0) {
+                const std::filesystem::path asset =
+                    game_dir / "fh6-radio" / "assets" /
+                    std::filesystem::path(url.substr(kAssetPrefix.size())).filename();
+                std::error_code ec;
+                std::filesystem::copy_file(asset, raw_path,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                if (!ec) {
+                    has_valid_source = true;
+                    is_default_artwork = true;
+                } else {
+                    log::warn("[dx12] job {}: bundled artwork {} unavailable - using default",
+                              my_job_id, asset.string());
+                }
+            } else if (!url.empty()) {
                 log::info("[dx12] job {}: delegating artwork download to worker process: {}", my_job_id, url);
                 
                 if (local_worker) {

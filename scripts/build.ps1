@@ -73,6 +73,7 @@ if (-not (Test-Path (Join-Path $root "assets\default_artwork.png"))) {
 
 New-Item -ItemType Directory -Force -Path (Join-Path $dataDir "assets") | Out-Null
 Copy-Item (Join-Path $root "assets\default_artwork.png") (Join-Path $dataDir "assets\default_artwork.png")
+Copy-Item (Join-Path $root "assets\ytm_logo.png") (Join-Path $dataDir "assets\ytm_logo.png")
 Copy-Item -Recurse (Join-Path $root "ui\dist") (Join-Path $dataDir "ui")
 Copy-Item (Join-Path $root "config.example.toml") (Join-Path $dataDir "config.toml")
 
