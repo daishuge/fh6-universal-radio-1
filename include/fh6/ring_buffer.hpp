@@ -25,8 +25,19 @@ public:
     // Reads up to `n` bytes; returns the actual count read.
     std::size_t read(void* dst, std::size_t n) noexcept;
 
-    // Discard everything currently in flight (advance read to write).
+    // Discard everything currently in flight (advance read to write). Safe to
+    // call from a non-consumer thread: the read cursor only ever moves forward.
     void drain() noexcept;
+
+    // Absolute stream offsets (total bytes ever written / ever consumed or
+    // drained). Monotonic and 64-bit, so they never wrap in practice.
+    // TrackClock maps the read offset onto a position inside the current track.
+    std::uint64_t write_position() const noexcept {
+        return write_pos_.load(std::memory_order_acquire);
+    }
+    std::uint64_t read_position() const noexcept {
+        return read_pos_.load(std::memory_order_acquire);
+    }
 
     // Hold mode: while engaged, reads return 0 even if there's data. Lets the
     // producer keep filling without anything reaching the mixer.

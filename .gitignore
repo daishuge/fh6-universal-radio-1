@@ -1,5 +1,6 @@
 # Build + staging output
 build/
+build-tests/
 /dist/
 
 # Downloaded by scripts\get-deps.ps1

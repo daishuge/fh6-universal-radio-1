@@ -56,12 +56,25 @@ std::size_t RingBuffer::read(void* dst, std::size_t n) noexcept {
     std::memcpy(dst, data_.get() + off, tail);
     if (tail < n) std::memcpy(static_cast<std::byte*>(dst) + tail, data_.get(), n - tail);
 
-    read_pos_.store(r + n, std::memory_order_release);
+    // CAS instead of a plain store: drain() may have advanced read_pos_ from
+    // another thread while we were copying, and a blind store would move the
+    // cursor backwards and replay discarded audio. If drain() won, the bytes
+    // just copied are at most one chunk of stale audio; they still play, but
+    // the cursor stays where drain() put it.
+    auto expected = r;
+    read_pos_.compare_exchange_strong(expected, r + n, std::memory_order_acq_rel,
+                                      std::memory_order_acquire);
     return n;
 }
 
 void RingBuffer::drain() noexcept {
-    read_pos_.store(write_pos_.load(std::memory_order_acquire), std::memory_order_release);
+    // Forward-only: the consumer may already be past the write position loaded
+    // here (it can consume anything published before this call returns).
+    const auto w = write_pos_.load(std::memory_order_acquire);
+    auto r       = read_pos_.load(std::memory_order_acquire);
+    while (r < w && !read_pos_.compare_exchange_weak(r, w, std::memory_order_acq_rel,
+                                                     std::memory_order_acquire)) {
+    }
 }
 
 } // namespace fh6

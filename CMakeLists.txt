@@ -125,3 +125,13 @@ set_target_properties(fh6-radio-worker PROPERTIES
     OUTPUT_NAME fh6-radio-worker
     PREFIX ""
 )
+
+# Host-side unit tests. Off by default so scripts\build.ps1 and dist\ are
+# unaffected; configure a separate tree with -DFH6_BUILD_TESTS=ON to run them.
+option(FH6_BUILD_TESTS "Build host-side unit tests (never shipped)" OFF)
+if(FH6_BUILD_TESTS)
+    enable_testing()
+    add_executable(track_clock_test tests/track_clock_test.cpp src/ring_buffer.cpp)
+    target_include_directories(track_clock_test PRIVATE include)
+    add_test(NAME track_clock_test COMMAND track_clock_test)
+endif()
