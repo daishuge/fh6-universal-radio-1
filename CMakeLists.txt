@@ -134,4 +134,36 @@ if(FH6_BUILD_TESTS)
     add_executable(track_clock_test tests/track_clock_test.cpp src/ring_buffer.cpp)
     target_include_directories(track_clock_test PRIVATE include)
     add_test(NAME track_clock_test COMMAND track_clock_test)
+
+    # Offline end-to-end run of the lyrics bridge: real YouTube source, ring,
+    # DSP read callback and HTTP server; fake_ytdlp stands in for yt-dlp.
+    add_executable(fake_ytdlp tests/fake_ytdlp.cpp)
+    add_executable(lyrics_bridge_e2e
+        tests/lyrics_bridge_e2e.cpp
+        src/log.cpp
+        src/config.cpp
+        src/config_store.cpp
+        src/deps.cpp
+        src/playback_dsp.cpp
+        src/ring_buffer.cpp
+        src/subprocess.cpp
+        src/net/http_get.cpp
+        src/audio_source_manager.cpp
+        src/fmod/pe_image.cpp
+        src/fmod/sig_scanner.cpp
+        src/fmod/dsp_bridge.cpp
+        src/http/http_server.cpp
+        src/sources/local_file_source.cpp
+        src/sources/youtube_music_source.cpp
+        src/sources/jellyfin_source.cpp
+        src/sources/external_audio_source.cpp
+        src/sources/external_media_session.cpp
+        src/sources/spotify_source.cpp
+        src/sources/online_radio_source.cpp
+        src/worker/worker_client.cpp
+    )
+    target_include_directories(lyrics_bridge_e2e PRIVATE
+        include third_party/nlohmann third_party/toml11 third_party/miniaudio third_party/stb)
+    target_link_libraries(lyrics_bridge_e2e PRIVATE
+        ws2_32 bcrypt psapi winhttp ole32 uuid ksuser runtimeobject)
 endif()

@@ -274,6 +274,7 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
     if (!opts) return;
     auto* active = bridge_.manager().active();
     if (!active) {
+        bridge_.set_station_selected(false);
         prev_r10_ = prev_race_ = prev_race_restart_ = false;
         paused_by_race_off_ = false;
         first_connection_   = true;
@@ -287,6 +288,9 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
     // transitions even though the user stayed on our station, which used to
     // trip a phantom quickStationSkip on every race start.
     const bool r10 = game.on_target_station;
+    // Lyrics bridge: without a resolved probe we can't tell, so fall back to
+    // the mixer-pull heartbeat alone.
+    bridge_.set_station_selected(r10 || !game_state_.resolved());
 
     if (first_connection_) {
         prev_race_         = game.race_active;

@@ -22,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -477,6 +478,7 @@ constexpr std::string_view status_text(int code) noexcept {
         case 200: return "OK";
         case 400: return "Bad Request";
         case 404: return "Not Found";
+        case 409: return "Conflict";
         case 502: return "Bad Gateway";
         default: return "Internal Server Error";
     }
@@ -636,6 +638,78 @@ struct HttpServer::Impl {
         };
     }
 
+    // GET /api/lyrics-bridge (contract v1). Must stay cheap: it never takes a
+    // source lock that is held across process spawns or yt-dlp resolution.
+    json build_lyrics_bridge() {
+        auto* a = mgr.active();
+        json j{
+            {"v", 1},
+            {"source", a ? std::string{a->name()} : std::string{}},
+            {"on_air", a != nullptr && bridge.on_air()},
+            {"state", a ? state_string(a->playback_state()) : "stopped"},
+            {"track", nullptr},
+            {"position_ms", 0},
+            {"up_next", nullptr},
+        };
+        const auto caps = a ? a->capabilities() : SourceCapabilities{};
+        j["capabilities"] = json{{"seek", caps.seek}, {"previous", caps.previous}};
+
+        auto track_json = [](const TrackInfo& t) {
+            return json{
+                {"video_id", t.video_id},       {"title", t.title},
+                {"artist", t.artist},           {"album", t.album},
+                {"artwork_url", t.artwork_url}, {"duration_ms", t.duration_ms},
+            };
+        };
+
+        if (auto* yt = dynamic_cast<sources::YouTubeMusicSource*>(a)) {
+            // Consumer-side position: frames that passed the ring's read
+            // cursor since the current pipeline's first byte (TrackClock).
+            const auto s       = yt->lyrics_snapshot(mgr.ring());
+            j["track_seq"]     = s.track_seq;
+            j["seek_seq"]      = s.seek_seq;
+            j["position_ms"]   = s.position_ms;
+            j["sampled_at_ms"] = s.sampled_at_ms;
+            if (s.has_track) j["track"] = track_json(s.track);
+            if (s.has_up_next) {
+                j["up_next"] = json{
+                    {"video_id", s.up_next_video_id},
+                    {"title", s.up_next_title},
+                    {"duration_ms", s.up_next_duration_ms},
+                };
+            }
+            return j;
+        }
+
+        // Other sources: their own (producer-side) position estimate, and a
+        // track_seq synthesised from metadata changes. No seek_seq.
+        TrackInfo t;
+        if (a) t = a->current_track();
+        const bool has_track = a && !t.title.empty();
+        std::string key;
+        if (has_track) {
+            key.append(a->name()).push_back('\x1f');
+            key.append(t.title).push_back('\x1f');
+            key.append(t.artist).push_back('\x1f');
+            key.append(t.album);
+        }
+        if (key != lb_track_key_) {
+            lb_track_key_ = std::move(key);
+            if (has_track) ++lb_track_seq_;
+        }
+        j["track_seq"]     = lb_track_seq_;
+        j["seek_seq"]      = 0;
+        j["position_ms"]   = has_track ? t.position_ms : 0;
+        j["sampled_at_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
+        if (has_track) j["track"] = track_json(t);
+        return j;
+    }
+    // HTTP thread only.
+    std::string lb_track_key_;
+    std::uint64_t lb_track_seq_ = 0;
+
     IAudioSource* find(std::string_view name) const { return mgr.find(name); }
     template <class T> T* find_typed(std::string_view name) const {
         return dynamic_cast<T*>(find(name));
@@ -729,6 +803,7 @@ struct HttpServer::Impl {
         if (m == "OPTIONS") return send_response(client, 200, "", "text/plain");
 
         if (m == "GET" && p == "/api/state") return ok(build_state());
+        if (m == "GET" && p == "/api/lyrics-bridge") return ok(build_lyrics_bridge());
         if (m == "GET" && p == "/api/events") return send_event_snapshot(client);
         if (m == "GET" && p == "/api/sources") return ok(build_sources());
         if (m == "GET" && p.starts_with("/api/artwork")) {
@@ -1088,7 +1163,9 @@ struct HttpServer::Impl {
             return ok();
         }
 
-        // Generic transport: POST /api/source/<name>/{play|pause|stop|next|previous}
+        // Generic transport:
+        //   POST /api/source/<name>/{play|pause|stop|next|previous}
+        //   POST /api/source/<name>/seek  body {"position_ms": N}
         constexpr std::string_view prefix = "/api/source/";
         if (m == "POST" && p.starts_with(prefix)) {
             const std::string_view rest = std::string_view{p}.substr(prefix.size());
@@ -1112,6 +1189,22 @@ struct HttpServer::Impl {
             } else if (act == "previous") {
                 s->previous();
                 if (is_active) mgr.ring().drain();
+            } else if (act == "seek") {
+                if (!s->capabilities().seek) return fail(409, "seek unsupported");
+                const auto body = json::parse(req.body);
+                const auto it   = body.find("position_ms");
+                if (it == body.end() || !it->is_number()) return fail(400, "position_ms required");
+                const double v  = it->get<double>();
+                const auto ms   = v > 0.0 ? static_cast<uint64_t>(std::min(v, 86'400'000.0)) : 0;
+                if (!s->seek(ms)) return fail(409, "seek failed: nothing loaded");
+                if (is_active) mgr.ring().drain();
+                json r{{"ok", true}};
+                if (auto* yt = dynamic_cast<sources::YouTubeMusicSource*>(s)) {
+                    const auto snap   = yt->lyrics_snapshot(mgr.ring());
+                    r["position_ms"]  = snap.position_ms;
+                    r["seek_seq"]     = snap.seek_seq;
+                }
+                return ok(r);
             } else {
                 return fail(404, "unknown action");
             }

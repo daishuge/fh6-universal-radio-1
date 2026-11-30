@@ -24,6 +24,10 @@ namespace fh6::http {
 //   GET  /api/sources                     registered sources
 //   POST /api/source/switch               body {"source":"name"}
 //   POST /api/source/<name>/{play,pause,stop,next,previous}
+//   POST /api/source/<name>/seek          body {"position_ms":N}; 409 if unsupported
+//
+//   GET  /api/lyrics-bridge               playback clock for the lyrics viewer
+//                                         (consumer-side position, on_air, seqs)
 //
 //   POST /api/source/youtube_music/cast     body {"url":"..."}
 //   POST /api/source/youtube_music/shuffle  body {"shuffle":true|false}

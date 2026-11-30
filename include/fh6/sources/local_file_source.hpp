@@ -96,7 +96,9 @@ public:
     std::string active_grouping() const;
     std::string active_repeat() const;
 
-    SourceCapabilities capabilities() const noexcept override { return {true, true, false}; }
+    // seek=false: seek() is not implemented for local files (it used to claim
+    // true while seek() was a no-op); POST .../seek answers 409 accordingly.
+    SourceCapabilities capabilities() const noexcept override { return {false, true, false}; }
 
 private:
     struct Decoder; // pimpl, keeps miniaudio out of the header

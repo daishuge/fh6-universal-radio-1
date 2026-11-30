@@ -17,6 +17,8 @@ struct TrackInfo {
     std::string artwork_url;
     uint64_t duration_ms = 0;
     uint64_t position_ms = 0;
+    // YouTube video id of the track; empty for every non-YouTube source.
+    std::string video_id;
 };
 
 // Local cover bytes (embedded tag, OS thumbnail) served at GET /api/artwork
@@ -52,7 +54,9 @@ public:
     virtual void stop()  = 0;
     virtual void next() {}
     virtual void previous() {}
-    virtual void seek(uint64_t /*ms*/) {}
+    // Jump to `ms` inside the current track. True iff accepted. Sources that
+    // return true here must also report capabilities().seek = true.
+    virtual bool seek(uint64_t /*ms*/) { return false; }
 
     // ControlLoop's quickStationSkip / raceStartPlayback="next" entry.
     // Returns true iff the queue actually advanced. Default delegates to

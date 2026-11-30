@@ -4,6 +4,7 @@
 #include "fh6/config.hpp"
 #include "fh6/worker/worker_client.hpp"
 #include "fh6/playback_dsp.hpp"
+#include "fh6/track_clock.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -38,6 +39,9 @@ public:
     void previous() override;
     bool skip_next() override;
     bool restart_current() override;
+    // Restart the current track's pipeline at `ms` (ffmpeg -ss). The caller
+    // drains the ring when this source is active, as for next()/previous().
+    bool seek(uint64_t ms) override;
     void pump(RingBuffer& ring) override;
 
     // URL / playlist to play next.
@@ -74,18 +78,37 @@ public:
     }
     AuthState auth_state() const noexcept override { return auth_; }
     std::string auth_instructions() const override;
-    SourceCapabilities capabilities() const noexcept override { return {false, true, true}; }
+    SourceCapabilities capabilities() const noexcept override { return {true, true, true}; }
 
     bool shuffle() const {
         std::scoped_lock lk{mu_};
         return cfg_.shuffle;
     }
 
+    // State for GET /api/lyrics-bridge. Never takes mu_ (which is held across
+    // yt-dlp resolution and process spawns), only the short publish mutex.
+    struct LyricsSnapshot {
+        bool has_track = false;
+        TrackInfo track; // position_ms unused; see below
+        std::uint64_t position_ms = 0;   // consumer side, see TrackClock
+        std::int64_t sampled_at_ms = 0;  // system_clock epoch ms
+        std::uint64_t track_seq    = 0;
+        std::uint64_t seek_seq     = 0;
+        bool has_up_next           = false;
+        std::string up_next_video_id;
+        std::string up_next_title;
+        std::uint64_t up_next_duration_ms = 0;
+    };
+    LyricsSnapshot lyrics_snapshot(const RingBuffer& ring) const;
+
 private:
     struct Pipe;
 
     // mu_ held for all *_locked helpers.
-    std::unique_ptr<Pipe> spawn_pipe_locked(std::string_view url, std::size_t for_idx);
+    // start_ms > 0 adds an output-side ffmpeg -ss; with_meta=false skips the
+    // yt-dlp title resolver (seek reuses the metadata already resolved).
+    std::unique_ptr<Pipe> spawn_pipe_locked(std::string_view url, std::size_t for_idx,
+                                            std::uint64_t start_ms = 0, bool with_meta = true);
     void start_pipe_locked(); // (re)spawn pipe_ for queue_[queue_idx_]
     void stop_pipe_locked();  // drop pipe_ only
     void discard_prefetch_locked() noexcept;
@@ -93,7 +116,13 @@ private:
     std::size_t next_queue_idx_locked() const noexcept;
     bool promote_prefetch_locked(std::size_t expected_idx);
     void maybe_spawn_prefetch_locked(); // called from pump() once current is healthy
-    void drain_title_pipe_locked(Pipe* p);
+    bool drain_title_pipe_locked(Pipe* p); // true once metadata was finalised
+
+    // Lyrics-bridge publication. All take pub_mu_ and are called with mu_
+    // held, so the clock change and the metadata it belongs to land in one
+    // critical section.
+    enum class ClockOp { none, track_start, seek, clear };
+    void publish_locked(ClockOp op = ClockOp::none, std::uint64_t base_ms = 0);
 
     YouTubeMusicConfig cfg_;
     std::filesystem::path ffmpeg_path_;
@@ -122,6 +151,11 @@ private:
     EqualizerStage eq_;
     std::atomic<bool> volume_norm_{true};
     std::atomic<bool> prebuffer_next_{true};
+
+    // Guarded by pub_mu_; written only while mu_ is also held.
+    mutable std::mutex pub_mu_;
+    TrackClock clock_;
+    LyricsSnapshot pub_;
 };
 
 } // namespace fh6::sources

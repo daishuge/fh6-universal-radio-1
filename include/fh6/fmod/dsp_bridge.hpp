@@ -4,6 +4,7 @@
 #include "fh6/fmod/radio_discovery.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 namespace fh6 {
@@ -99,6 +100,27 @@ public:
 
     AudioSourceManager& manager() noexcept { return mgr_; }
 
+    // Lyrics bridge "on air": the game is selecting our station and FMOD's
+    // mixer invoked the PCM read callback within `window`. The control loop
+    // feeds station_selected from the game-state probe each tick.
+    void set_station_selected(bool v) noexcept {
+        station_selected_.store(v, std::memory_order_relaxed);
+    }
+    bool station_selected() const noexcept {
+        return station_selected_.load(std::memory_order_relaxed);
+    }
+    // Milliseconds since the mixer last pulled in PCM mode; -1 if never.
+    int64_t ms_since_last_pull() const noexcept {
+        const int64_t last = last_pull_ms_.load(std::memory_order_relaxed);
+        if (last < 0) return -1;
+        return steady_ms() - last;
+    }
+    bool on_air(int64_t window_ms = 500) const noexcept {
+        if (mode() != DSPMode::pcm || !station_selected()) return false;
+        const int64_t age = ms_since_last_pull();
+        return age >= 0 && age <= window_ms;
+    }
+
     static uint32_t __stdcall read_callback(void* dsp_state, float* in_buf, float* out_buf,
                                             uint32_t length, int32_t in_channels,
                                             int32_t* out_channels);
@@ -110,6 +132,12 @@ private:
     // or dead, validating it through the resolver.
     uint32_t read_live_handle(std::byte* radio_stream) const noexcept;
     void release_current_dsp_locked() noexcept;
+
+    static int64_t steady_ms() noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
     void install_dsp_locked(uint32_t handle) noexcept;
 
     AudioSourceManager& mgr_;
@@ -132,6 +160,8 @@ private:
     std::atomic<uint64_t> calls_{0};
     std::atomic<uint32_t> last_len_{0};
     std::atomic<uint32_t> last_out_ch_{0};
+    std::atomic<int64_t> last_pull_ms_{-1}; // steady_clock ms, PCM-mode callbacks only
+    std::atomic<bool> station_selected_{false};
 };
 
 } // namespace fh6::fmod_bridge
