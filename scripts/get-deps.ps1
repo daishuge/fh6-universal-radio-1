@@ -11,31 +11,31 @@ $tp   = Join-Path $root "third_party"
 
 $deps = @(
     # original headers
-    @{ Url = "https://raw.githubusercontent.com/nlohmann/json/develop/single_include/nlohmann/json.hpp"; Out = "nlohmann\nlohmann\json.hpp"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/ToruNiina/toml11/main/single_include/toml.hpp"; Out = "toml11\toml.hpp"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/mackron/miniaudio/master/miniaudio.h"; Out = "miniaudio\miniaudio.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/nlohmann/json/730b57775d4c8a28e8e3353d741a37126fda1f12/single_include/nlohmann/json.hpp"; Out = "nlohmann\nlohmann\json.hpp"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/ToruNiina/toml11/b32a2fff0d27e1f7522f26a125101500ddb47156/single_include/toml.hpp"; Out = "toml11\toml.hpp"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/mackron/miniaudio/1cb1c1be00b6ae880ec48743fc00e0c147b6231b/miniaudio.h"; Out = "miniaudio\miniaudio.h"; Base = $tp },
     
     # STB & Kiero
-    @{ Url = "https://raw.githubusercontent.com/nothings/stb/master/stb_image.h"; Out = "stb\stb_image.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h"; Out = "stb\stb_image_write.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/nothings/stb/master/stb_image_resize2.h"; Out = "stb\stb_image_resize2.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/Rebzzel/kiero/master/kiero.h"; Out = "kiero\kiero.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/Rebzzel/kiero/master/kiero.cpp"; Out = "kiero\kiero.cpp"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/nothings/stb/aeb69073d7570a481245a665dc17726d68827062/stb_image.h"; Out = "stb\stb_image.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/nothings/stb/aeb69073d7570a481245a665dc17726d68827062/stb_image_write.h"; Out = "stb\stb_image_write.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/nothings/stb/aeb69073d7570a481245a665dc17726d68827062/stb_image_resize2.h"; Out = "stb\stb_image_resize2.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/Rebzzel/kiero/5539f06a03154ad3c30702792f88a220ac54958d/kiero.h"; Out = "kiero\kiero.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/Rebzzel/kiero/5539f06a03154ad3c30702792f88a220ac54958d/kiero.cpp"; Out = "kiero\kiero.cpp"; Base = $tp },
     
     # MinHook
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/include/MinHook.h"; Out = "minhook\include\MinHook.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/buffer.c"; Out = "minhook\src\buffer.c"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/buffer.h"; Out = "minhook\src\buffer.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hook.c"; Out = "minhook\src\hook.c"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/trampoline.c"; Out = "minhook\src\trampoline.c"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/trampoline.h"; Out = "minhook\src\trampoline.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/hde32.c"; Out = "minhook\src\hde\hde32.c"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/hde32.h"; Out = "minhook\src\hde\hde32.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/hde64.c"; Out = "minhook\src\hde\hde64.c"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/hde64.h"; Out = "minhook\src\hde\hde64.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/pstdint.h"; Out = "minhook\src\hde\pstdint.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/table32.h"; Out = "minhook\src\hde\table32.h"; Base = $tp },
-    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/master/src/hde/table64.h"; Out = "minhook\src\hde\table64.h"; Base = $tp }
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/include/MinHook.h"; Out = "minhook\include\MinHook.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/buffer.c"; Out = "minhook\src\buffer.c"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/buffer.h"; Out = "minhook\src\buffer.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hook.c"; Out = "minhook\src\hook.c"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/trampoline.c"; Out = "minhook\src\trampoline.c"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/trampoline.h"; Out = "minhook\src\trampoline.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/hde32.c"; Out = "minhook\src\hde\hde32.c"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/hde32.h"; Out = "minhook\src\hde\hde32.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/hde64.c"; Out = "minhook\src\hde\hde64.c"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/hde64.h"; Out = "minhook\src\hde\hde64.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/pstdint.h"; Out = "minhook\src\hde\pstdint.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/table32.h"; Out = "minhook\src\hde\table32.h"; Base = $tp },
+    @{ Url = "https://raw.githubusercontent.com/TsudaKageyu/minhook/d94c64d32ea37bc4f5ee47d580709f70c6fb6080/src/hde/table64.h"; Out = "minhook\src\hde\table64.h"; Base = $tp }
 )
 
 foreach ($d in $deps) {

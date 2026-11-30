@@ -552,12 +552,24 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
         last_playpause_cmd_ = now;
     }
 
-    // execute previous track
-    if (trigger_prev && (now - last_prev_cmd_ >= kSkipCommandCooldown)) {
-        active->previous();
+    // execute previous track: the first press restarts the current track; a
+    // second press within kPrevDoublePressWindow steps back to the previous
+    // track (and further presses inside the window keep stepping back).
+    constexpr auto kPrevPressDebounce     = 250ms;
+    constexpr auto kPrevDoublePressWindow = 2000ms;
+    if (trigger_prev && (now - last_prev_cmd_ >= kPrevPressDebounce)) {
+        const bool second_press = (now - last_prev_cmd_) <= kPrevDoublePressWindow;
+        if (second_press) {
+            active->previous();
+            log::info("[ctrl] Hotkey triggered: returned to previous track");
+        } else if (active->restart_current()) {
+            log::info("[ctrl] Hotkey triggered: restarted current track");
+        } else {
+            active->previous();
+            log::info("[ctrl] Hotkey triggered: restart unsupported, returned to previous track");
+        }
         ring.drain();
         last_prev_cmd_ = now;
-        log::info("[ctrl] Hotkey triggered: returned to previous track");
     }
 
     // execute cycle station/playlist
