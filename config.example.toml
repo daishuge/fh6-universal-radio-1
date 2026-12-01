@@ -35,12 +35,26 @@ cookies_path       = ''                # optional Netscape cookies.txt
 yt_dlp_path        = ''                # blank = auto-download to fh6-radio/bin (else `yt-dlp` on PATH)
 active_station     = ""     # which station is currently active
 shuffle            = true
+# Audio cache: every played track (plus the next 2 and the previous one) is kept
+# as <video_id>.<ext> + <video_id>.json, so restart / previous / seek play from
+# disk with no re-download. '' turns the cache off. LRU by last-played time.
+cache_dir          = 'D:/codex/data/fh6-radio/audio-cache'
+cache_limit_mb     = 4096
+background_cache   = true              # slowly cache the whole queue (one track per >= 20 s, no cookies unless needed)
 
 # you can add as many stations as you want below. name + url are required; the
 # rest are filled in automatically when you save a station from the dashboard
 #[[youtube_music.stations]]
 #name = "My Playlist"
 #url = ""
+
+[lyrics_page]
+# Opens the player page in an Edge app window behind the game, once per game
+# session, when YouTube Music first goes on air. If the page's port is closed,
+# server_start_cmd is run hidden first (empty = never start anything).
+auto_open          = true
+url                = "http://localhost:3022/"
+server_start_cmd   = 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -File D:\codex\project\ytm-bilingual-lyrics\native-host\supervise-server.ps1'
 
 [jellyfin]
 enabled            = false

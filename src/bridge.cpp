@@ -4,6 +4,7 @@
 #include "fh6/log.hpp"
 #include "fh6/config.hpp"
 #include "fh6/config_store.hpp"
+#include "fh6/lyrics_page_opener.hpp"
 #include "fh6/deps.hpp"
 #include "fh6/audio_source_manager.hpp"
 #include "fh6/fmod/dsp_bridge.hpp"
@@ -371,6 +372,9 @@ void run_bridge(HMODULE self) noexcept {
 
     http::HttpServer http{mgr, bridge, store, cfg.general.port, ui_dir, deps};
     log::info("[bridge] running on port {}", cfg.general.port);
+
+    // Player page: once per session, on the first on-air of YouTube Music.
+    LyricsPageOpener page_opener{mgr, bridge, [&store] { return store.snapshot().lyrics_page; }};
 
     for (;;) Sleep(60'000);
 }

@@ -4,6 +4,7 @@
 #include "fh6/config.hpp"
 #include "fh6/worker/worker_client.hpp"
 #include "fh6/playback_dsp.hpp"
+#include "fh6/sources/youtube_audio_cache.hpp"
 #include "fh6/track_clock.hpp"
 
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,33 @@ public:
     QueueSnapshot queue_snapshot() const;
     bool jump_to(std::size_t index);
 
+    // Published queue for GET .../queue: never takes mu_ (held across yt-dlp
+    // resolution and spawns), only the short publish mutex. `version` bumps on
+    // every change of order, content or cursor.
+    struct PubQueueEntry {
+        std::string url;
+        std::string video_id; // "" for non-YouTube URLs
+        std::string title;
+        std::string artist;
+        std::uint64_t duration_ms = 0;
+    };
+    struct QueueView {
+        std::size_t cursor    = 0;
+        std::uint64_t version = 0;
+        std::shared_ptr<const std::vector<PubQueueEntry>> entries;
+    };
+    QueueView queue_view() const;
+    std::uint64_t queue_version() const;
+
+    // Splice-move one queue entry; the current track stays current. nullopt
+    // when an index is out of range. Returns the view after the change.
+    std::optional<QueueView> move_queue(std::size_t from, std::size_t to);
+    // Place `index` directly after the current track.
+    std::optional<QueueView> play_next(std::size_t index);
+
+    // On-disk audio cache (null when cache_dir is empty or unusable).
+    const YouTubeAudioCache* cache() const noexcept { return cache_.get(); }
+
     TrackInfo current_track() const override;
     PlaybackState playback_state() const noexcept override {
         return state_.load(std::memory_order_acquire);
@@ -107,8 +136,12 @@ private:
     // mu_ held for all *_locked helpers.
     // start_ms > 0 adds an output-side ffmpeg -ss; with_meta=false skips the
     // yt-dlp title resolver (seek reuses the metadata already resolved).
+    // A cached track plays from the local file with input-side -ss instead.
     std::unique_ptr<Pipe> spawn_pipe_locked(std::string_view url, std::size_t for_idx,
                                             std::uint64_t start_ms = 0, bool with_meta = true);
+    std::unique_ptr<Pipe> spawn_cached_locked(const std::filesystem::path& file,
+                                              const CachedTrackMeta& meta, std::string_view url,
+                                              std::size_t for_idx, std::uint64_t start_ms);
     void start_pipe_locked(); // (re)spawn pipe_ for queue_[queue_idx_]
     void stop_pipe_locked();  // drop pipe_ only
     void discard_prefetch_locked() noexcept;
@@ -123,6 +156,10 @@ private:
     // critical section.
     enum class ClockOp { none, track_start, seek, clear };
     void publish_locked(ClockOp op = ClockOp::none, std::uint64_t base_ms = 0);
+    // Index shift of pipe_/prefetch_ after a queue splice; drops a prefetch
+    // that no longer matches the entry after the cursor.
+    void remap_after_move_locked(std::size_t from, std::size_t to);
+    void sync_cache_locked(bool queue_changed); // foreground wants + crawl list
 
     YouTubeMusicConfig cfg_;
     std::filesystem::path ffmpeg_path_;
@@ -139,6 +176,7 @@ private:
         std::string title;
         std::string artist;
         std::size_t original_index = 0;
+        std::uint64_t duration_ms  = 0; // 0 = unknown
     };
     std::vector<InternalQueueEntry> queue_; // canonical watch URLs in playback order
     std::size_t queue_idx_ = 0;
@@ -156,6 +194,11 @@ private:
     mutable std::mutex pub_mu_;
     TrackClock clock_;
     LyricsSnapshot pub_;
+    QueueView pub_queue_;
+
+    // mu_: queue_ content/order changed since the last publish.
+    bool queue_dirty_ = true;
+    std::unique_ptr<YouTubeAudioCache> cache_;
 };
 
 } // namespace fh6::sources

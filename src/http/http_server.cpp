@@ -24,6 +24,7 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -651,6 +652,11 @@ struct HttpServer::Impl {
             {"position_ms", 0},
             {"up_next", nullptr},
         };
+        // Same counter as GET .../youtube_music/queue "version" (contract v2 A5).
+        if (auto* q = find_typed<sources::YouTubeMusicSource>("youtube_music"))
+            j["queue_version"] = q->queue_version();
+        else
+            j["queue_version"] = 0;
         const auto caps = a ? a->capabilities() : SourceCapabilities{};
         j["capabilities"] = json{{"seek", caps.seek}, {"previous", caps.previous}};
 
@@ -706,6 +712,48 @@ struct HttpServer::Impl {
         if (has_track) j["track"] = track_json(t);
         return j;
     }
+    // GET /api/source/youtube_music/queue (contract v2 A1). Answers from the
+    // source's published queue and the cache index; never waits on yt-dlp.
+    json build_yt_queue(const sources::YouTubeMusicSource& yt) const {
+        const auto v = yt.queue_view();
+        json tracks  = json::array();
+        if (v.entries) {
+            const auto& es = *v.entries;
+            std::vector<sources::YouTubeAudioCache::Lookup> cached;
+            if (const auto* c = yt.cache()) {
+                std::vector<std::string> ids;
+                ids.reserve(es.size());
+                for (const auto& e : es) ids.push_back(e.video_id);
+                cached = c->lookup_many(ids);
+            }
+            for (std::size_t i = 0; i < es.size(); ++i) {
+                const auto& e   = es[i];
+                const auto* hit = i < cached.size() && cached[i].cached ? &cached[i] : nullptr;
+                std::string title  = e.title;
+                std::string artist = e.artist;
+                auto duration      = e.duration_ms;
+                if (hit) {
+                    if (title.empty()) title = hit->meta.title;
+                    if (artist.empty()) artist = hit->meta.artist;
+                    if (!duration) duration = hit->meta.duration_ms;
+                }
+                tracks.push_back(json{
+                    {"index", i},
+                    {"url", e.url},
+                    {"video_id", e.video_id},
+                    {"title", title},
+                    {"artist", artist},
+                    {"duration_ms", duration},
+                    {"thumbnail_url", e.video_id.empty() ? std::string{}
+                                                         : "https://i.ytimg.com/vi/" + e.video_id +
+                                                               "/mqdefault.jpg"},
+                    {"cached", hit != nullptr},
+                });
+            }
+        }
+        return json{{"cursor", v.cursor}, {"version", v.version}, {"tracks", std::move(tracks)}};
+    }
+
     // HTTP thread only.
     std::string lb_track_key_;
     std::uint64_t lb_track_seq_ = 0;
@@ -1040,13 +1088,56 @@ struct HttpServer::Impl {
         if (m == "GET" && p == "/api/source/youtube_music/queue") {
             auto* yt = find_typed<sources::YouTubeMusicSource>("youtube_music");
             if (!yt) return fail(404, "youtube_music not registered");
-            auto snap   = yt->queue_snapshot();
-            json tracks = json::array();
-            for (const auto& e : snap.entries) {
-                tracks.push_back(
-                    json{{"index", e.index}, {"title", e.title}, {"artist", e.artist}, {"url", e.url}});
+            return ok(build_yt_queue(*yt));
+        }
+        if (m == "GET" && p == "/api/source/youtube_music/cache") {
+            auto* yt = find_typed<sources::YouTubeMusicSource>("youtube_music");
+            if (!yt) return fail(404, "youtube_music not registered");
+            json j{
+                {"enabled", false},
+                {"dir", ""},
+                {"bytes", 0},
+                {"limit_bytes", 0},
+                {"files", 0},
+                {"downloading", ""},
+                {"background", json{{"running", false}, {"done", 0}, {"total", 0}}},
+            };
+            if (const auto* c = yt->cache()) {
+                const auto st = c->stats();
+                j["enabled"]     = true;
+                j["dir"]         = st.dir;
+                j["bytes"]       = st.bytes;
+                j["limit_bytes"] = st.limit_bytes;
+                j["files"]       = st.files;
+                j["downloading"] = st.downloading;
+                j["background"]  = json{
+                    {"running", st.bg_running}, {"done", st.bg_done}, {"total", st.bg_total}};
             }
-            return ok(json{{"cursor", snap.cursor}, {"tracks", tracks}});
+            return ok(j);
+        }
+        if (m == "POST" && (p == "/api/source/youtube_music/queue/move" ||
+                            p == "/api/source/youtube_music/queue/play_next")) {
+            auto* yt = find_typed<sources::YouTubeMusicSource>("youtube_music");
+            if (!yt) return fail(404, "youtube_music not registered");
+            const auto body = json::parse(req.body.empty() ? std::string{"{}"} : req.body);
+            auto index_of   = [&](const char* key) -> std::optional<std::size_t> {
+                auto it = body.find(key);
+                if (it == body.end() || !it->is_number_integer() || it->get<long long>() < 0)
+                    return std::nullopt;
+                return static_cast<std::size_t>(it->get<long long>());
+            };
+            std::optional<sources::YouTubeMusicSource::QueueView> v;
+            if (p.ends_with("/move")) {
+                const auto from = index_of("from"), to = index_of("to");
+                if (!from || !to) return fail(400, "from and to required");
+                v = yt->move_queue(*from, *to);
+            } else {
+                const auto idx = index_of("index");
+                if (!idx) return fail(400, "index required");
+                v = yt->play_next(*idx);
+            }
+            if (!v) return fail(400, "index out of range");
+            return ok(json{{"ok", true}, {"cursor", v->cursor}, {"version", v->version}});
         }
 
         if (m == "POST" && p == "/api/source/youtube_music/play" && !req.body.empty()) {
@@ -1057,7 +1148,8 @@ struct HttpServer::Impl {
             if (!yt->jump_to(idx)) return fail(400, "index out of range");
             if (was_active) mgr.ring().drain();
             mgr.switch_to("youtube_music");
-            return ok();
+            const auto v = yt->queue_view();
+            return ok(json{{"ok", true}, {"cursor", v.cursor}, {"version", v.version}});
         }
         if (m == "POST" && p == "/api/source/jellyfin/cast") {
             auto* jf = find_typed<sources::JellyfinSource>("jellyfin");

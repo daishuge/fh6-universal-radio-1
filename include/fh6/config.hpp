@@ -73,6 +73,21 @@ struct YouTubeMusicConfig {
     std::vector<YouTubeStation> stations;
     std::string active_station; // station name; empty/unknown => first station
     bool shuffle = true;
+    // On-disk audio cache (<video_id>.<ext> + <video_id>.json). Empty = off.
+    std::filesystem::path cache_dir = "D:/codex/data/fh6-radio/audio-cache";
+    uint32_t cache_limit_mb = 4096; // LRU eviction by last-played time above this
+    bool background_cache   = true; // slowly cache the whole station queue
+};
+
+// Player page (lyrics service on :3022), opened once per game session when
+// the YouTube Music source first goes on air.
+struct LyricsPageConfig {
+    bool auto_open = true;
+    std::string url = "http://localhost:3022/";
+    // Run hidden when the page's port is closed; empty = never start anything.
+    std::string server_start_cmd =
+        "powershell -NoProfile -NonInteractive -WindowStyle Hidden -File "
+        R"(D:\codex\project\ytm-bilingual-lyrics\native-host\supervise-server.ps1)";
 };
 
 struct JellyfinStation {
@@ -147,6 +162,7 @@ struct Config {
     OnlineRadioConfig online_radio;
     VanillaRadioConfig vanilla_radio;
     PlaybackConfig playback;
+    LyricsPageConfig lyrics_page;
 };
 
 // Missing file is fine, defaults are returned.

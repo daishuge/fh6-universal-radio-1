@@ -1,5 +1,6 @@
 #include "fh6/sources/youtube_music_source.hpp"
 #include "fh6/log.hpp"
+#include "fh6/sources/queue_ops.hpp"
 #include "fh6/subprocess.hpp"
 
 #include <windows.h>
@@ -78,6 +79,24 @@ std::wstring seconds_arg(std::uint64_t ms) {
 }
 
 constexpr std::string_view kLoadingTitle = "(loading)";
+constexpr std::string_view kPlaceholderArtist = "YouTube Music";
+
+// "Artist - Topic" is YouTube's auto-generated channel name for an artist.
+std::string clean_artist(std::string a) {
+    constexpr std::string_view kTopic = " - Topic";
+    if (a.size() > kTopic.size() && a.ends_with(kTopic)) a.resize(a.size() - kTopic.size());
+    return a;
+}
+
+std::uint64_t parse_duration_ms(const std::string& s) {
+    if (s.empty() || s == "NA") return 0;
+    try {
+        const double d = std::stod(s);
+        return d > 0 ? static_cast<std::uint64_t>(d * 1000.0) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
 
 } // namespace
 
@@ -104,6 +123,8 @@ struct YouTubeMusicSource::Pipe {
     // Identity + metadata travel with the pipeline so prefetch promotion
     // carries the (already-resolved) title without a "(loading)" flash.
     std::size_t for_queue_idx = 0;
+    std::string url;         // queue URL this pipeline plays
+    bool from_cache = false; // local file from the audio cache
     TrackInfo info{};
 
     ~Pipe() {
@@ -121,7 +142,18 @@ struct YouTubeMusicSource::Pipe {
 
 YouTubeMusicSource::YouTubeMusicSource(YouTubeMusicConfig cfg, std::filesystem::path ffmpeg_path,
                                        worker::WorkerClient* worker)
-    : cfg_{std::move(cfg)}, ffmpeg_path_{std::move(ffmpeg_path)}, worker_{worker} {}
+    : cfg_{std::move(cfg)}, ffmpeg_path_{std::move(ffmpeg_path)}, worker_{worker} {
+    if (!cfg_.cache_dir.empty()) {
+        YouTubeAudioCache::Settings cs;
+        cs.dir         = cfg_.cache_dir;
+        cs.limit_bytes = static_cast<std::uint64_t>(cfg_.cache_limit_mb) << 20;
+        cs.background  = cfg_.background_cache;
+        cs.yt_dlp      = cfg_.yt_dlp_path;
+        cs.ffmpeg      = ffmpeg_path_;
+        cs.cookies     = cfg_.cookies_path;
+        cache_         = std::make_unique<YouTubeAudioCache>(std::move(cs), worker_);
+    }
+}
 
 YouTubeMusicSource::~YouTubeMusicSource() { stop_pipe_locked(); }
 
@@ -144,16 +176,24 @@ void YouTubeMusicSource::set_config(YouTubeMusicConfig cfg) {
         }
 
         cfg_ = std::move(cfg);
-        
+        if (cache_) {
+            // cache_dir itself is fixed for the source's lifetime (restart to move it).
+            cache_->set_tools(cfg_.yt_dlp_path, ffmpeg_path_, cfg_.cookies_path);
+            cache_->set_limit(static_cast<std::uint64_t>(cfg_.cache_limit_mb) << 20,
+                              cfg_.background_cache);
+        }
+
         const auto* new_st = active_station_locked();
         std::string new_url = new_st ? new_st->url : "";
-        
+
         if (old_url != new_url && target_url_.empty()) {
             discard_prefetch_locked();
             stop_pipe_locked();
             queue_.clear();
             queue_idx_ = 0;
             queue_built_for_.clear();
+            queue_dirty_ = true;
+            publish_locked();
         }
     }
 }
@@ -168,6 +208,8 @@ void YouTubeMusicSource::set_active_station(std::string name) {
     queue_.clear();
     queue_idx_ = 0;
     queue_built_for_.clear();
+    queue_dirty_ = true;
+    publish_locked();
 }
 
 std::size_t YouTubeMusicSource::station_count() const noexcept {
@@ -207,17 +249,20 @@ void YouTubeMusicSource::set_target(std::string url) {
     queue_idx_ = 0;
     queue_built_for_.clear();
     discard_prefetch_locked();
+    queue_dirty_ = true;
     publish_locked();
 }
 
 void YouTubeMusicSource::set_ffmpeg_path(std::filesystem::path p) {
     std::scoped_lock lk{mu_};
     ffmpeg_path_ = std::move(p);
+    if (cache_) cache_->set_tools(cfg_.yt_dlp_path, ffmpeg_path_, cfg_.cookies_path);
 }
 
 void YouTubeMusicSource::set_yt_dlp_path(std::filesystem::path p) {
     std::scoped_lock lk{mu_};
     cfg_.yt_dlp_path = std::move(p);
+    if (cache_) cache_->set_tools(cfg_.yt_dlp_path, ffmpeg_path_, cfg_.cookies_path);
 }
 
 void YouTubeMusicSource::set_shuffle(bool shuffle) {
@@ -250,6 +295,7 @@ void YouTubeMusicSource::set_shuffle(bool shuffle) {
                 });
             }
         }
+        queue_dirty_ = true;
     }
     publish_locked();
 }
@@ -283,6 +329,7 @@ void YouTubeMusicSource::resolve_queue_locked() {
     }
 
     if (effective_url.empty()) {
+        if (!queue_.empty()) queue_dirty_ = true;
         queue_.clear();
         queue_idx_ = 0;
         queue_built_for_.clear();
@@ -292,11 +339,12 @@ void YouTubeMusicSource::resolve_queue_locked() {
     if (queue_built_for_ == effective_url && !queue_.empty()) return;
 
     queue_.clear();
-    queue_idx_ = 0;
+    queue_idx_   = 0;
+    queue_dirty_ = true;
 
     if (!is_playlist_url(effective_url)) {
         // add a 0 at the end for the original_index
-        queue_.push_back({effective_url, "", "", 0}); 
+        queue_.push_back({effective_url, "", "", 0, 0});
         queue_built_for_ = effective_url;
         return;
     }
@@ -305,7 +353,7 @@ void YouTubeMusicSource::resolve_queue_locked() {
     const auto yt  = cfg_.yt_dlp_path.empty() ? L"yt-dlp" : cfg_.yt_dlp_path.wstring();
     std::wstring cmd = quote(yt) + L" --ignore-config --no-warnings --flat-playlist --skip-download "
                                    L"--encoding UTF-8 "
-                                   L"--print \"%(id)s\t%(title)s\" ";
+                                   L"--print \"%(id)s\t%(title)s\t%(uploader,channel|)s\t%(duration|)s\" ";
     if (!cfg_.cookies_path.empty())
         cmd += L"--cookies " + quote(cfg_.cookies_path.wstring()) + L" ";
     cmd += L"-- " + quote(widen(effective_url));
@@ -349,14 +397,31 @@ void YouTubeMusicSource::resolve_queue_locked() {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
             line.pop_back();
         if (!line.empty() && line != "NA") {
-            const auto tab = line.find('\t');
-            const std::string id = tab == std::string::npos ? line : line.substr(0, tab);
+            // id \t title \t uploader \t duration. The last two fields are
+            // split off the end so a tab inside a title can't shift them.
+            std::vector<std::string> f;
+            for (std::size_t a = 0;;) {
+                const auto t = line.find('\t', a);
+                f.push_back(line.substr(a, t == std::string::npos ? std::string::npos : t - a));
+                if (t == std::string::npos) break;
+                a = t + 1;
+            }
+            const std::string& id = f[0];
             if (!id.empty() && id != "NA") {
-                const std::string title =
-                    tab == std::string::npos ? std::string{} : line.substr(tab + 1);
-                
-                // add og_idx++ to the end of the push_back
-                queue_.push_back({watch_url_for_id(id), title, "", og_idx++}); 
+                std::string title, artist;
+                std::uint64_t dur = 0;
+                if (f.size() >= 4) {
+                    dur    = parse_duration_ms(f.back());
+                    artist = f[f.size() - 2] == "NA" ? std::string{} : clean_artist(f[f.size() - 2]);
+                    for (std::size_t k = 1; k + 2 < f.size(); ++k) {
+                        if (k > 1) title += '\t';
+                        title += f[k];
+                    }
+                } else if (f.size() >= 2) {
+                    title = f[1];
+                }
+                if (title == "NA") title.clear();
+                queue_.push_back({watch_url_for_id(id), title, artist, og_idx++, dur});
             }
         }
         pos = (nl == std::string::npos) ? raw.size() : nl + 1;
@@ -382,8 +447,19 @@ YouTubeMusicSource::spawn_pipe_locked(std::string_view url, std::size_t for_idx,
                                       std::uint64_t start_ms, bool with_meta) {
     const std::string play_url{url};
 
+    if (cache_) {
+        CachedTrackMeta meta;
+        if (const auto vid = video_id_from_url(play_url); !vid.empty()) {
+            if (auto file = cache_->lookup(vid, &meta)) {
+                if (auto p = spawn_cached_locked(*file, meta, play_url, for_idx, start_ms)) return p;
+                log::warn("[yt] cached playback failed for {} -- streaming instead", vid);
+            }
+        }
+    }
+
     auto pipe           = std::make_unique<Pipe>();
     pipe->for_queue_idx = for_idx;
+    pipe->url           = play_url;
     pipe->start_ms      = start_ms;
     pipe->info.title    = std::string{kLoadingTitle};
     pipe->info.artist   = "YouTube Music";
@@ -528,7 +604,10 @@ YouTubeMusicSource::spawn_pipe_locked(std::string_view url, std::size_t for_idx,
 void YouTubeMusicSource::start_pipe_locked() {
     stop_pipe_locked();
     resolve_queue_locked();
-    if (queue_.empty()) return;
+    if (queue_.empty()) {
+        publish_locked(); // the (now empty) queue
+        return;
+    }
     if (queue_idx_ >= queue_.size()) queue_idx_ = 0;
 
     pipe_ = spawn_pipe_locked(queue_[queue_idx_].url, queue_idx_);
@@ -598,6 +677,21 @@ bool YouTubeMusicSource::restart_current() {
     std::scoped_lock lk{mu_};
     if (queue_.empty()) return false;
     consecutive_failed_ = 0;
+    if (pipe_ && pipe_->for_queue_idx == queue_idx_ && queue_idx_ < queue_.size()) {
+        // Same track again: keep the resolved metadata (no "(loading)" phase)
+        // and play the cached file when there is one. Prefetch stays valid.
+        const bool have_meta = pipe_->info.title != kLoadingTitle;
+        if (auto np = spawn_pipe_locked(queue_[queue_idx_].url, queue_idx_, 0, !have_meta)) {
+            if (have_meta) np->info = pipe_->info;
+            pipe_ = std::move(np); // reaps the old pipeline
+            position_ms_.store(0, std::memory_order_release);
+            state_.store(PlaybackState::playing, std::memory_order_release);
+            publish_locked(ClockOp::track_start);
+            log::info("[yt] restart track {}/{}{}", queue_idx_ + 1, queue_.size(),
+                      pipe_->from_cache ? " (cache)" : "");
+            return true;
+        }
+    }
     start_pipe_locked(); // re-pipe from t=0 at the same queue_idx_; prefetch is still valid
     if (!pipe_) return false;
     state_.store(PlaybackState::playing, std::memory_order_release);
@@ -630,7 +724,8 @@ bool YouTubeMusicSource::seek(uint64_t ms) {
     if (state_.load(std::memory_order_acquire) != PlaybackState::paused)
         state_.store(PlaybackState::playing, std::memory_order_release);
     publish_locked(ClockOp::seek, ms);
-    log::info("[yt] seek to {} ms (track {}/{})", ms, idx + 1, queue_.size());
+    log::info("[yt] seek to {} ms (track {}/{}{})", ms, idx + 1, queue_.size(),
+              pipe_->from_cache ? ", cache" : "");
     return true;
 }
 
@@ -755,6 +850,18 @@ bool YouTubeMusicSource::drain_title_pipe_locked(Pipe* p) {
     } catch (...) {}
     // yt-dlp's %(thumbnail)s is a public i.ytimg.com URL the browser loads directly.
     if (!thumb.empty() && thumb != "NA") p->info.artwork_url = std::move(thumb);
+    // Fill what the flat-playlist listing lacked, for the queue view.
+    if (p->for_queue_idx < queue_.size() && queue_[p->for_queue_idx].url == p->url) {
+        auto& qe = queue_[p->for_queue_idx];
+        if (qe.artist.empty() && p->info.artist != kPlaceholderArtist) {
+            qe.artist    = clean_artist(p->info.artist);
+            queue_dirty_ = true;
+        }
+        if (qe.duration_ms == 0 && p->info.duration_ms) {
+            qe.duration_ms = p->info.duration_ms;
+            queue_dirty_   = true;
+        }
+    }
     CloseHandle(p->title_pipe);
     p->title_pipe = nullptr;
     return true;
@@ -871,10 +978,14 @@ void YouTubeMusicSource::publish_locked(ClockOp op, std::uint64_t base_ms) {
     if (pipe_) {
         m.has_track = true;
         m.track     = pipe_->info;
-        // Until the title resolver finishes, fall back to the playlist title.
-        if (m.track.title == kLoadingTitle && pipe_->for_queue_idx < queue_.size() &&
-            !queue_[pipe_->for_queue_idx].title.empty())
-            m.track.title = queue_[pipe_->for_queue_idx].title;
+        // Until the title resolver finishes, fall back to the playlist listing.
+        if (m.track.title == kLoadingTitle && pipe_->for_queue_idx < queue_.size()) {
+            const auto& qe = queue_[pipe_->for_queue_idx];
+            if (!qe.title.empty()) m.track.title = qe.title;
+            if (!qe.artist.empty() && m.track.artist == kPlaceholderArtist)
+                m.track.artist = qe.artist;
+            if (!m.track.duration_ms) m.track.duration_ms = qe.duration_ms;
+        }
         if (!queue_.empty()) {
             const std::size_t idx = next_queue_idx_locked();
             const auto& e         = queue_[idx];
@@ -886,17 +997,202 @@ void YouTubeMusicSource::publish_locked(ClockOp op, std::uint64_t base_ms) {
                     m.up_next_title = prefetch_->info.title;
                 m.up_next_duration_ms = prefetch_->info.duration_ms;
             }
+            if (!m.up_next_duration_ms) m.up_next_duration_ms = e.duration_ms;
+            if (cache_ && !m.up_next_video_id.empty() &&
+                (!m.up_next_duration_ms || m.up_next_title.empty())) {
+                CachedTrackMeta cm;
+                if (cache_->lookup(m.up_next_video_id, &cm)) {
+                    if (!m.up_next_duration_ms) m.up_next_duration_ms = cm.duration_ms;
+                    if (m.up_next_title.empty()) m.up_next_title = cm.title;
+                }
+            }
         }
     }
 
-    std::scoped_lock pl{pub_mu_};
-    switch (op) {
-        case ClockOp::none: break;
-        case ClockOp::track_start: clock_.begin_track(0); break;
-        case ClockOp::seek: clock_.begin_seek(base_ms); break;
-        case ClockOp::clear: clock_.clear(); break;
+    // Queue view: republish (and bump the version) when the order/content
+    // changed or the cursor moved.
+    const bool queue_changed = queue_dirty_ || queue_idx_ != pub_queue_.cursor;
+    std::shared_ptr<const std::vector<PubQueueEntry>> qv;
+    if (queue_dirty_) {
+        auto v = std::make_shared<std::vector<PubQueueEntry>>();
+        v->reserve(queue_.size());
+        for (const auto& e : queue_)
+            v->push_back({e.url, video_id_from_url(e.url), e.title, e.artist, e.duration_ms});
+        qv           = std::move(v);
+        queue_dirty_ = false;
     }
-    pub_ = std::move(m);
+
+    {
+        std::scoped_lock pl{pub_mu_};
+        switch (op) {
+            case ClockOp::none: break;
+            case ClockOp::track_start: clock_.begin_track(0); break;
+            case ClockOp::seek: clock_.begin_seek(base_ms); break;
+            case ClockOp::clear: clock_.clear(); break;
+        }
+        pub_ = std::move(m);
+        if (queue_changed) {
+            if (qv) pub_queue_.entries = std::move(qv);
+            pub_queue_.cursor = queue_idx_;
+            ++pub_queue_.version;
+        }
+    }
+
+    sync_cache_locked(queue_changed);
+    if (op == ClockOp::track_start && cache_ && pipe_) cache_->mark_played(pipe_->info.video_id);
+}
+
+void YouTubeMusicSource::sync_cache_locked(bool queue_changed) {
+    if (!cache_) return;
+    // Foreground priority: current > next 2 (queue order) > previous.
+    std::vector<std::string> fg;
+    const std::size_t n = queue_.size();
+    auto add = [&](std::size_t i) {
+        auto id = video_id_from_url(queue_[i].url);
+        if (!id.empty() && std::find(fg.begin(), fg.end(), id) == fg.end()) fg.push_back(std::move(id));
+    };
+    if (n > 0) {
+        const std::size_t cur = queue_idx_ < n ? queue_idx_ : 0;
+        add(cur);
+        if (n > 1) add((cur + 1) % n);
+        if (n > 2) add((cur + 2) % n);
+        if (n > 1) add((cur + n - 1) % n);
+    }
+    cache_->set_foreground(std::move(fg));
+    if (queue_changed) {
+        std::vector<std::string> ids;
+        ids.reserve(n);
+        for (const auto& e : queue_) ids.push_back(video_id_from_url(e.url));
+        cache_->set_queue(std::move(ids), queue_idx_);
+    }
+}
+
+YouTubeMusicSource::QueueView YouTubeMusicSource::queue_view() const {
+    std::scoped_lock pl{pub_mu_};
+    return pub_queue_;
+}
+
+std::uint64_t YouTubeMusicSource::queue_version() const {
+    std::scoped_lock pl{pub_mu_};
+    return pub_queue_.version;
+}
+
+void YouTubeMusicSource::remap_after_move_locked(std::size_t from, std::size_t to) {
+    const std::size_t n = queue_.size();
+    if (queue_idx_ < n) queue_idx_ = queue_ops::moved_index(queue_idx_, from, to);
+    if (pipe_ && pipe_->for_queue_idx < n)
+        pipe_->for_queue_idx = queue_ops::moved_index(pipe_->for_queue_idx, from, to);
+    if (prefetch_) {
+        if (prefetch_->for_queue_idx < n)
+            prefetch_->for_queue_idx = queue_ops::moved_index(prefetch_->for_queue_idx, from, to);
+        // The prefetched pipeline must still be the entry right after the cursor.
+        if (prefetch_->for_queue_idx != next_queue_idx_locked()) {
+            log::info("[yt] queue reorder changed the next track; dropping its prefetch");
+            discard_prefetch_locked();
+        }
+    }
+}
+
+std::optional<YouTubeMusicSource::QueueView> YouTubeMusicSource::move_queue(std::size_t from,
+                                                                            std::size_t to) {
+    {
+        std::scoped_lock lk{mu_};
+        if (from >= queue_.size() || to >= queue_.size()) return std::nullopt;
+        if (from != to) {
+            queue_ops::move_entry(queue_, from, to);
+            remap_after_move_locked(from, to);
+            queue_dirty_ = true;
+            publish_locked();
+            log::info("[yt] queue move {} -> {} (cursor {})", from, to, queue_idx_);
+        }
+    }
+    return queue_view();
+}
+
+std::optional<YouTubeMusicSource::QueueView> YouTubeMusicSource::play_next(std::size_t index) {
+    {
+        std::scoped_lock lk{mu_};
+        const std::size_t n = queue_.size();
+        if (index >= n) return std::nullopt;
+        const std::size_t cursor = queue_idx_ < n ? queue_idx_ : 0;
+        const std::size_t to     = queue_ops::play_next_target(index, cursor, n);
+        if (to != index) {
+            queue_ops::move_entry(queue_, index, to);
+            remap_after_move_locked(index, to);
+            queue_dirty_ = true;
+            publish_locked();
+            log::info("[yt] play next: {} -> {} (cursor {})", index, to, queue_idx_);
+        }
+    }
+    return queue_view();
+}
+
+std::unique_ptr<YouTubeMusicSource::Pipe>
+YouTubeMusicSource::spawn_cached_locked(const std::filesystem::path& file,
+                                        const CachedTrackMeta& meta, std::string_view url,
+                                        std::size_t for_idx, std::uint64_t start_ms) {
+    auto pipe           = std::make_unique<Pipe>();
+    pipe->for_queue_idx = for_idx;
+    pipe->start_ms      = start_ms;
+    pipe->url           = std::string{url};
+    pipe->from_cache    = true;
+    pipe->info.video_id = video_id_from_url(url);
+    // The sidecar carries the metadata, so there is no "(loading)" phase.
+    pipe->info.title = meta.title;
+    if (pipe->info.title.empty() && for_idx < queue_.size()) pipe->info.title = queue_[for_idx].title;
+    if (pipe->info.title.empty()) pipe->info.title = std::string{kPlaceholderArtist};
+    pipe->info.artist      = meta.artist.empty() ? std::string{kPlaceholderArtist} : meta.artist;
+    pipe->info.duration_ms = meta.duration_ms;
+    pipe->info.artwork_url = meta.thumbnail_url;
+
+    const auto ff = ffmpeg_path_.empty() ? L"ffmpeg" : ffmpeg_path_.wstring();
+    // Input-side -ss on a seekable local file: ffmpeg jumps via the container
+    // index and decodes from the nearest packet before the mark (accurate
+    // seek is ffmpeg's default when transcoding), so a seek costs tens of ms.
+    std::wstring ff_cmd = quote(ff) + L" -loglevel error -nostdin ";
+    if (start_ms > 0) ff_cmd += L"-ss " + seconds_arg(start_ms) + L" ";
+    ff_cmd += L"-i " + quote(file.wstring()) + L" -vn -f s16le ";
+    if (volume_norm_.load(std::memory_order_acquire))
+        ff_cmd += L"-af loudnorm=I=-14:TP=-2:LRA=11 ";
+    ff_cmd += L"-acodec pcm_s16le -ar 48000 -ac 2 pipe:1";
+
+    if (worker_ && worker_->alive()) {
+        if (auto result = worker_->spawn_pipeline({ff_cmd}); result.ok) {
+            pipe->worker      = worker_;
+            pipe->pipeline_id = result.pipeline_id;
+            pipe->read_pipe   = result.pcm_pipe;
+            if (result.meta_pipe) CloseHandle(result.meta_pipe);
+            log::info("[yt] cached pipe via worker for {} at {} ms (track {}/{})",
+                      pipe->info.video_id, start_ms, for_idx + 1, queue_.size());
+            return pipe;
+        }
+        log::warn("[yt] worker spawn failed for cached {} -- falling back to direct spawn",
+                  pipe->info.video_id);
+    }
+
+    pipe->job = create_kill_on_close_job();
+    if (!pipe->job) return nullptr;
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE ff_out_r = nullptr, ff_out_w = nullptr;
+    if (!CreatePipe(&ff_out_r, &ff_out_w, &sa, 1 << 20)) return nullptr;
+    SetHandleInformation(ff_out_r, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul_in  = open_nul(GENERIC_READ);
+    HANDLE err_log = open_stderr_log();
+    pipe->proc_ff  = spawn_in_job(pipe->job, ff_cmd, nul_in, ff_out_w, err_log);
+    const DWORD ec = pipe->proc_ff ? 0u : GetLastError();
+    CloseHandle(ff_out_w);
+    if (nul_in) CloseHandle(nul_in);
+    if (err_log) CloseHandle(err_log);
+    if (!pipe->proc_ff) {
+        CloseHandle(ff_out_r);
+        log::warn("[yt] failed to launch ffmpeg -- {}",
+                  describe_launch_failure(std::wstring{ff}, ec, !ffmpeg_path_.empty()));
+        return nullptr;
+    }
+    pipe->read_pipe = ff_out_r;
+    log::info("[yt] cached pipe for {} at {} ms (track {}/{})", pipe->info.video_id, start_ms,
+              for_idx + 1, queue_.size());
+    return pipe;
 }
 
 YouTubeMusicSource::LyricsSnapshot

@@ -3,6 +3,7 @@
 
 #include <toml.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <span>
 #include <system_error>
@@ -117,6 +118,18 @@ Config load_config(const std::filesystem::path& path) {
     cfg.youtube_music.yt_dlp_path      = pick_path(ym, "yt_dlp_path");
     cfg.youtube_music.active_station   = pick<std::string>(ym, "active_station", "");
     cfg.youtube_music.shuffle          = pick<bool>(ym, "shuffle", cfg.youtube_music.shuffle);
+    // Absent key keeps the default dir; an explicit '' turns the cache off.
+    if (ym.contains("cache_dir")) cfg.youtube_music.cache_dir = pick_path(ym, "cache_dir");
+    cfg.youtube_music.cache_limit_mb = static_cast<uint32_t>(std::max<int64_t>(
+        0, pick<int64_t>(ym, "cache_limit_mb", cfg.youtube_music.cache_limit_mb)));
+    cfg.youtube_music.background_cache =
+        pick<bool>(ym, "background_cache", cfg.youtube_music.background_cache);
+
+    const auto& lp = section(root, "lyrics_page");
+    cfg.lyrics_page.auto_open = pick<bool>(lp, "auto_open", cfg.lyrics_page.auto_open);
+    cfg.lyrics_page.url       = pick<std::string>(lp, "url", cfg.lyrics_page.url);
+    cfg.lyrics_page.server_start_cmd =
+        pick<std::string>(lp, "server_start_cmd", cfg.lyrics_page.server_start_cmd);
 
     try {
         if (ym.contains("stations")) {
@@ -402,6 +415,9 @@ void save_config(const std::filesystem::path& path, const Config& cfg) {
     e.kv_path("yt_dlp_path", cfg.youtube_music.yt_dlp_path);
     e.kv("active_station", cfg.youtube_music.active_station);
     e.kv("shuffle", cfg.youtube_music.shuffle);
+    e.kv_path("cache_dir", cfg.youtube_music.cache_dir);
+    e.kv("cache_limit_mb", (int64_t)cfg.youtube_music.cache_limit_mb);
+    e.kv("background_cache", cfg.youtube_music.background_cache);
     for (const auto& st : cfg.youtube_music.stations) {
         e.array_header("youtube_music.stations");
         e.kv("name", st.name);
@@ -473,6 +489,11 @@ void save_config(const std::filesystem::path& path, const Config& cfg) {
     e.kv("pad_prev", (int64_t)cfg.playback.hotkeys.pad_prev);
     e.kv("kb_next_station", (int64_t)cfg.playback.hotkeys.kb_next_station);
     e.kv("pad_next_station", (int64_t)cfg.playback.hotkeys.pad_next_station);
+
+    e.header("lyrics_page");
+    e.kv("auto_open", cfg.lyrics_page.auto_open);
+    e.kv("url", cfg.lyrics_page.url);
+    e.kv("server_start_cmd", cfg.lyrics_page.server_start_cmd);
 
     auto tmp  = path;
     tmp      += ".tmp";

@@ -54,6 +54,7 @@ add_library(version SHARED
     src/subprocess.cpp
     src/net/http_get.cpp
     src/audio_source_manager.cpp
+    src/lyrics_page_opener.cpp
     src/fmod/pe_image.cpp
     src/fmod/sig_scanner.cpp
     src/fmod/radio_discovery.cpp
@@ -64,6 +65,7 @@ add_library(version SHARED
     src/http/http_server.cpp
     src/sources/local_file_source.cpp
     src/sources/youtube_music_source.cpp
+    src/sources/youtube_audio_cache.cpp
     src/sources/jellyfin_source.cpp
     src/sources/external_audio_source.cpp
     src/sources/external_media_session.cpp
@@ -88,7 +90,8 @@ target_include_directories(version PRIVATE
     third_party/kiero
 )
 
-target_link_libraries(version PRIVATE ws2_32 bcrypt psapi winhttp ole32 uuid ksuser runtimeobject)
+target_link_libraries(version PRIVATE ws2_32 bcrypt psapi winhttp ole32 uuid ksuser runtimeobject
+    user32 advapi32)
 
 set_target_properties(version PROPERTIES
     OUTPUT_NAME version
@@ -135,9 +138,23 @@ if(FH6_BUILD_TESTS)
     target_include_directories(track_clock_test PRIVATE include)
     add_test(NAME track_clock_test COMMAND track_clock_test)
 
+    # Queue reorder index arithmetic + audio-cache LRU planning and a real
+    # download/install round trip (fake_ytdlp stands in for yt-dlp).
+    add_executable(cache_queue_test
+        tests/cache_queue_test.cpp
+        src/sources/youtube_audio_cache.cpp
+        src/log.cpp
+        src/subprocess.cpp
+        src/worker/worker_client.cpp
+        src/lyrics_page_opener.cpp
+    )
+    target_include_directories(cache_queue_test PRIVATE include third_party/nlohmann)
+    target_link_libraries(cache_queue_test PRIVATE bcrypt advapi32 user32 ws2_32)
+
     # Offline end-to-end run of the lyrics bridge: real YouTube source, ring,
     # DSP read callback and HTTP server; fake_ytdlp stands in for yt-dlp.
     add_executable(fake_ytdlp tests/fake_ytdlp.cpp)
+    target_link_libraries(fake_ytdlp PRIVATE shell32)
     add_executable(lyrics_bridge_e2e
         tests/lyrics_bridge_e2e.cpp
         src/log.cpp
@@ -155,6 +172,7 @@ if(FH6_BUILD_TESTS)
         src/http/http_server.cpp
         src/sources/local_file_source.cpp
         src/sources/youtube_music_source.cpp
+        src/sources/youtube_audio_cache.cpp
         src/sources/jellyfin_source.cpp
         src/sources/external_audio_source.cpp
         src/sources/external_media_session.cpp

@@ -36,6 +36,9 @@ namespace fh6::http {
 //   POST /api/source/youtube_music/activate body {"name":"..."}
 //   GET  /api/source/youtube_music/queue
 //   POST /api/source/youtube_music/play     body {"index":N}
+//   POST /api/source/youtube_music/queue/move      body {"from":N,"to":M}
+//   POST /api/source/youtube_music/queue/play_next body {"index":N}
+//   GET  /api/source/youtube_music/cache    audio cache stats
 //
 //   POST /api/source/online_radio/cast      body {"url":"...", ...}
 //

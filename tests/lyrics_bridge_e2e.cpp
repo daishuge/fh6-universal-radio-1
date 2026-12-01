@@ -191,6 +191,29 @@ void expect_burst(std::size_t& seen, double burst_ms, const char* label) {
     check(false, std::string{label} + ": no burst heard within 20 s");
 }
 
+// Onsets recorded before an action (e.g. a second trigger on the tail of a
+// burst in pink noise) must not be matched against the next expected burst.
+void drop_stale_onsets(std::size_t& seen) {
+    std::scoped_lock lk{g_onset_mu};
+    seen = g_onsets.size();
+}
+
+// Time from `t0` until the consumer-side position has moved 20 ms past
+// `target`, minus those 20 ms: how long the game hears silence after a
+// seek / restart. -1 if it never moves within 5 s.
+long long audible_after(steady::time_point t0, uint64_t target) {
+    const auto deadline = steady::now() + 5s;
+    while (steady::now() < deadline) {
+        auto j = get_bridge();
+        if (j.contains("position_ms") && j["position_ms"].get<uint64_t>() >= target + 20)
+            return std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0)
+                       .count() -
+                   20;
+        std::this_thread::sleep_for(2ms);
+    }
+    return -1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -214,7 +237,14 @@ int main(int argc, char** argv) {
     yc.shuffle        = false;
     yc.stations       = {{"e2e", "https://www.youtube.com/playlist?list=PLfakefakefake"}};
     yc.active_station = "e2e";
-    auto yt_owned     = std::make_unique<fh6::sources::YouTubeMusicSource>(yc, ffmpeg, nullptr);
+    // argv[6] == "nocache" exercises the v1 streaming paths (no audio cache).
+    const bool no_cache = argc > 6 && std::string{argv[6]} == "nocache";
+    yc.cache_dir = no_cache ? std::filesystem::path{} : work / "cache"; // never the real cache
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(yc.cache_dir, ec);
+    }
+    auto yt_owned    = std::make_unique<fh6::sources::YouTubeMusicSource>(yc, ffmpeg, nullptr);
     auto* yt          = yt_owned.get();
     yt->initialize();
     fh6::PlaybackConfig pc;
@@ -280,6 +310,77 @@ int main(int argc, char** argv) {
               "up_next = next queue entry");
         check(j["capabilities"]["seek"] == true && j["capabilities"]["previous"] == true,
               "capabilities.seek/previous true");
+        check(j["queue_version"].is_number_unsigned(), "queue_version present");
+    }
+
+    std::printf("audio cache + queue API (contract v2)%s\n", no_cache ? ": skipped (nocache)" : "");
+    if (!no_cache) {
+        auto cache_stats = [] {
+            auto r = http("GET", "/api/source/youtube_music/cache");
+            return r.code == 200 ? json::parse(r.body) : json{};
+        };
+        // Current (fakeVideo01) first, then the next one; fake downloads are instant.
+        const auto t0 = steady::now();
+        bool both     = false;
+        while (!both && steady::now() - t0 < 15s) {
+            both = cache_stats().value("files", 0) >= 2;
+            std::this_thread::sleep_for(50ms);
+        }
+        auto c = cache_stats();
+        std::printf("  cache: %s\n", c.dump().c_str());
+        check(both, "current + next cached within 15 s");
+        check(c["enabled"] == true && c["dir"].is_string() && c["bytes"].is_number_unsigned() &&
+                  c["limit_bytes"] == 4096ull << 20 && c["background"]["total"] == 2 &&
+                  c["background"]["done"] == 2 && c["background"]["running"].is_boolean(),
+              "GET cache shape");
+
+        auto r = http("GET", "/api/source/youtube_music/queue");
+        check(r.code == 200, "GET queue -> 200");
+        auto q = json::parse(r.body);
+        std::printf("  queue: %s\n", q.dump().c_str());
+        check(q["cursor"] == 0 && q["version"].is_number_unsigned() && q["tracks"].size() == 2,
+              "queue cursor 0, version, 2 tracks");
+        const auto& t0j = q["tracks"][0];
+        const auto& t1j = q["tracks"][1];
+        check(t0j["index"] == 0 && t0j["video_id"] == "fakeVideo01" &&
+                  t0j["url"] == "https://www.youtube.com/watch?v=fakeVideo01" &&
+                  t0j["title"] == "Fake Track One" && t0j["artist"] == "Fake Artist" &&
+                  t0j["duration_ms"] == 120000 &&
+                  t0j["thumbnail_url"] == "https://i.ytimg.com/vi/fakeVideo01/mqdefault.jpg" &&
+                  t0j["cached"] == true,
+              "track 0 from the flat listing (artist without \" - Topic\"), cached");
+        check(t1j["video_id"] == "fakeVideo02" && t1j["artist"] == "Fake Uploader" &&
+                  t1j["duration_ms"] == 120000 && t1j["cached"] == true,
+              "track 1: artist/duration filled from resolver or sidecar");
+        const auto v0 = q["version"].get<uint64_t>();
+        check(get_bridge()["queue_version"] == v0, "lyrics-bridge queue_version == queue version");
+
+        const auto seq0 = get_bridge()["track_seq"];
+        r = http("POST", "/api/source/youtube_music/queue/move", R"({"from": 1, "to": 0})");
+        auto m = json::parse(r.body);
+        check(r.code == 200 && m["ok"] == true && m["cursor"] == 1 && m["version"] == v0 + 1,
+              "move 1 -> 0: cursor follows the current track (" + r.body + ")");
+        auto b = get_bridge();
+        check(b["track"]["video_id"] == "fakeVideo01" && b["track_seq"] == seq0 &&
+                  b["queue_version"] == v0 + 1,
+              "current track and track_seq unchanged by a reorder");
+        q = json::parse(http("GET", "/api/source/youtube_music/queue").body);
+        check(q["tracks"][0]["video_id"] == "fakeVideo02" && q["tracks"][1]["video_id"] == "fakeVideo01" &&
+                  q["tracks"][0]["index"] == 0,
+              "queue order after the move");
+        r = http("POST", "/api/source/youtube_music/queue/move", R"({"from": 0, "to": 1})");
+        check(r.code == 200 && json::parse(r.body)["cursor"] == 0, "move back: cursor 0");
+        r = http("POST", "/api/source/youtube_music/queue/move", R"({"from": 0, "to": 2})");
+        check(r.code == 400, "move out of range -> 400 " + r.body);
+        r = http("POST", "/api/source/youtube_music/queue/move", R"({"from": -1, "to": 0})");
+        check(r.code == 400, "negative index -> 400 " + r.body);
+        r = http("POST", "/api/source/youtube_music/queue/play_next", R"({"index": 7})");
+        check(r.code == 400, "play_next out of range -> 400 " + r.body);
+        const auto v2 = json::parse(http("GET", "/api/source/youtube_music/queue").body)["version"];
+        r = http("POST", "/api/source/youtube_music/queue/play_next", R"({"index": 1})");
+        m = json::parse(r.body);
+        check(r.code == 200 && m["cursor"] == 0 && m["version"] == v2,
+              "play_next of the entry already next: no change (" + r.body + ")");
     }
 
     std::printf("clock rate vs wall clock\n");
@@ -313,6 +414,7 @@ int main(int argc, char** argv) {
         check(c["on_air"] == true, "on_air true again after pulls resume");
     }
 
+    drop_stale_onsets(seen);
     std::printf("seek forward to 93 s (burst at 95 s)\n");
     {
         auto before      = get_bridge();
@@ -339,9 +441,15 @@ int main(int argc, char** argv) {
                   after["position_ms"].dump() + ", " + std::to_string(since_ms) + " ms later)");
         check(after["state"] == "playing", "state stays playing");
         check(after["track"]["title"] == "Fake Track One (resolved)", "metadata kept across seek");
-        expect_burst(seen, 95000, "after seek, burst at 95 s");
+        const auto audible = audible_after(tpost, 93000);
+        std::printf("  cached seek: audio flowing again %lld ms after the POST\n", audible);
+        if (!no_cache)
+            check(audible >= 0 && audible < 500,
+                  "cached seek audible within 500 ms (" + std::to_string(audible) + " ms)");
+        expect_burst(seen, 95000, "after seek (input-side -ss on the cached file), burst at 95 s");
     }
 
+    drop_stale_onsets(seen);
     std::printf("seek backwards to 18 s (burst at 20 s)\n");
     {
         auto r = http("POST", "/api/source/youtube_music/seek", R"({"position_ms": 18000.7})");
@@ -350,6 +458,31 @@ int main(int argc, char** argv) {
         check(get_bridge()["seek_seq"] == 2, "seek_seq == 2");
     }
 
+    drop_stale_onsets(seen);
+    std::printf("restart current (F8 path) from the cache\n");
+    {
+        auto before   = get_bridge();
+        const auto t0 = steady::now();
+        check(yt->restart_current(), "restart_current() accepted");
+        mgr.ring().drain(); // what the control loop does after a restart
+        const auto call_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+        auto j = get_bridge();
+        check(j["track_seq"].get<uint64_t>() == before["track_seq"].get<uint64_t>() + 1 &&
+                  j["seek_seq"] == before["seek_seq"],
+              "restart bumps track_seq only");
+        check(j["track"]["title"] == "Fake Track One (resolved)" && j["track"]["duration_ms"] == 120000,
+              "no (loading) phase after restart: " + j["track"]["title"].dump());
+        const auto audible = audible_after(t0, 0);
+        std::printf("  restart_current() took %lld ms; audio flowing %lld ms after the call\n",
+                    call_ms, audible);
+        if (!no_cache)
+            check(audible >= 0 && audible < 500,
+                  "cached restart audible within 500 ms (" + std::to_string(audible) + " ms)");
+        expect_burst(seen, 5000, "after restart, burst at 5 s");
+    }
+
+    drop_stale_onsets(seen);
     std::printf("next track\n");
     {
         auto before = get_bridge();
