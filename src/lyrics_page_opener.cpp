@@ -7,9 +7,19 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+// WIN32_LEAN_AND_MEAN leaves OLE out of windows.h; shlobj.h pulls it in and
+// must come before exdisp.h.
+#include <ole2.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <oleauto.h>
+#include <servprov.h>
+#include <shldisp.h>
+#include <shlguid.h>
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 #include <vector>
 #include <cwchar>
 #include <filesystem>
@@ -67,6 +77,108 @@ bool launch_detached(const std::wstring& cmd, WORD show, bool no_window) {
     }
     log::warn("[page] launch failed ({}): {}", GetLastError(), subprocess::narrow(cmd));
     return false;
+}
+
+// Steam tracks a game through a job object that every child of the game
+// process lands in, and breakaway from it is refused. Anything we start
+// directly therefore counts as "the game": Steam keeps showing it as running
+// after the game exits and kills it on the next launch (observed with Edge).
+// Asking the desktop shell to start the program makes explorer.exe its
+// parent, exactly as if the user had launched it, outside the game's job.
+// See "How can I launch an unelevated process from my elevated process"
+// (Raymond Chen) for the ShellWindows -> IShellDispatch2 walk.
+template <class T> struct ComPtr {
+    T* p = nullptr;
+    ~ComPtr() { if (p) p->Release(); }
+    T** put() { return &p; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+bool shell_execute_via_explorer(const std::wstring& file, const std::wstring& args, int show) {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok            = false;
+    {
+        ComPtr<IShellWindows> windows;
+        ComPtr<IDispatch> desktop_disp;
+        ComPtr<IServiceProvider> sp;
+        ComPtr<IShellBrowser> browser;
+        ComPtr<IShellView> view;
+        ComPtr<IDispatch> view_disp;
+        ComPtr<IShellFolderViewDual> folder_view;
+        ComPtr<IDispatch> app_disp;
+        ComPtr<IShellDispatch2> shell;
+        VARIANT loc;
+        VariantInit(&loc);
+        loc.vt   = VT_I4;
+        loc.lVal = CSIDL_DESKTOP;
+        VARIANT empty;
+        VariantInit(&empty);
+        long hwnd = 0;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER,
+                                       IID_PPV_ARGS(windows.put()))) &&
+            windows->FindWindowSW(&loc, &empty, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH,
+                                  desktop_disp.put()) == S_OK &&
+            desktop_disp &&
+            SUCCEEDED(desktop_disp->QueryInterface(IID_PPV_ARGS(sp.put()))) &&
+            SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(browser.put()))) &&
+            SUCCEEDED(browser->QueryActiveShellView(view.put())) &&
+            SUCCEEDED(view->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(view_disp.put()))) &&
+            SUCCEEDED(view_disp->QueryInterface(IID_PPV_ARGS(folder_view.put()))) &&
+            SUCCEEDED(folder_view->get_Application(app_disp.put())) &&
+            SUCCEEDED(app_disp->QueryInterface(IID_PPV_ARGS(shell.put())))) {
+            BSTR b_file = SysAllocString(file.c_str());
+            VARIANT v_args, v_dir, v_op, v_show;
+            VariantInit(&v_args);
+            VariantInit(&v_dir);
+            VariantInit(&v_op);
+            VariantInit(&v_show);
+            v_args.vt      = VT_BSTR;
+            v_args.bstrVal = SysAllocString(args.c_str());
+            v_dir.vt       = VT_BSTR;
+            v_dir.bstrVal  = SysAllocString(L"");
+            v_op.vt        = VT_BSTR;
+            v_op.bstrVal   = SysAllocString(L"open");
+            v_show.vt      = VT_I4;
+            v_show.lVal    = show;
+            ok = b_file && SUCCEEDED(shell->ShellExecute(b_file, v_args, v_dir, v_op, v_show));
+            SysFreeString(b_file);
+            VariantClear(&v_args);
+            VariantClear(&v_dir);
+            VariantClear(&v_op);
+        }
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return ok;
+}
+
+// Split "exe args..." the way CreateProcess would read it: a quoted or bare
+// first token, the rest verbatim.
+std::pair<std::wstring, std::wstring> split_command(const std::wstring& cmd) {
+    std::size_t i = 0;
+    while (i < cmd.size() && iswspace(cmd[i])) ++i;
+    std::wstring exe;
+    if (i < cmd.size() && cmd[i] == L'"') {
+        const auto end = cmd.find(L'"', i + 1);
+        exe = cmd.substr(i + 1, end == std::wstring::npos ? std::wstring::npos : end - i - 1);
+        i   = end == std::wstring::npos ? cmd.size() : end + 1;
+    } else {
+        const auto start = i;
+        while (i < cmd.size() && !iswspace(cmd[i])) ++i;
+        exe = cmd.substr(start, i - start);
+    }
+    while (i < cmd.size() && iswspace(cmd[i])) ++i;
+    return {exe, cmd.substr(i)};
+}
+
+// Prefer the shell; fall back to a direct (job-bound) launch so the page
+// still opens if explorer is not running.
+bool launch_outside_game(const std::wstring& cmd, WORD show, bool no_window) {
+    const auto [exe, args] = split_command(cmd);
+    if (!exe.empty() && shell_execute_via_explorer(exe, args, show)) return true;
+    log::warn("[page] shell launch unavailable; starting directly (Steam will count it as part "
+              "of the game): {}", subprocess::narrow(cmd));
+    return launch_detached(cmd, show, no_window);
 }
 
 bool is_edge_window(HWND h) {
@@ -158,6 +270,20 @@ bool park_page_window(HWND page, HWND game, bool log_it) {
     return false;
 }
 
+// A normal Edge tab can arrive in a window that Edge shows on top of the
+// game without activating it (observed: game still foreground, Edge window
+// above it in the z-order, covering it). The user's browser window is never
+// moved; instead the game, which owns the foreground, is raised back above it.
+bool raise_game_over_edge(HWND game) {
+    for (HWND h = GetWindow(game, GW_HWNDPREV); h; h = GetWindow(h, GW_HWNDPREV)) {
+        if (IsWindowVisible(h) && !IsIconic(h) && !GetWindow(h, GW_OWNER) && is_edge_window(h)) {
+            SetWindowPos(game, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 LyricsPageOpener::LyricsPageOpener(AudioSourceManager& mgr, fmod_bridge::DSPBridge& bridge,
@@ -227,6 +353,40 @@ bool LyricsPageOpener::tcp_port_open(std::uint16_t port, int timeout_ms) {
     return open;
 }
 
+int LyricsPageOpener::local_page_clients(std::uint16_t port, int timeout_ms) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+    const DWORD tmo = static_cast<DWORD>(timeout_ms);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tmo), sizeof(tmo));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tmo), sizeof(tmo));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port   = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    std::string body;
+    if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) {
+        static constexpr char req[] =
+            "GET /api/fh6/page-clients HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        if (send(s, req, static_cast<int>(sizeof(req) - 1), 0) == static_cast<int>(sizeof(req) - 1)) {
+            char buf[1024];
+            for (int n; body.size() < 8192 && (n = recv(s, buf, sizeof(buf), 0)) > 0;)
+                body.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+    closesocket(s);
+    if (body.rfind("HTTP/1.", 0) != 0 || body.find(" 200 ") == std::string::npos) return -1;
+    const auto key = body.find("\"local\":");
+    if (key == std::string::npos) return -1;
+    int v = 0;
+    bool any = false;
+    for (std::size_t i = key + 8; i < body.size() && body[i] >= '0' && body[i] <= '9' && v < 10000; ++i) {
+        v   = v * 10 + (body[i] - '0');
+        any = true;
+    }
+    return any ? v : -1;
+}
+
 void LyricsPageOpener::thread_main() {
     WSADATA wsa;
     const bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
@@ -248,7 +408,7 @@ void LyricsPageOpener::open_page(const LyricsPageConfig& cfg) {
     if (!tcp_port_open(port, 500)) {
         if (!cfg.server_start_cmd.empty()) {
             log::info("[page] port {} closed; starting the lyrics service", port);
-            launch_detached(subprocess::widen(cfg.server_start_cmd), SW_HIDE, true);
+            launch_outside_game(subprocess::widen(cfg.server_start_cmd), SW_HIDE, true);
             bool up = false;
             for (int i = 0; i < 60 && !up; ++i) { // 15 s
                 if (wait_or_stop(250)) return;
@@ -260,6 +420,14 @@ void LyricsPageOpener::open_page(const LyricsPageConfig& cfg) {
         }
     }
     if (stop_.load(std::memory_order_acquire)) return;
+
+    // A player page that is still open from an earlier game session keeps its
+    // event stream connected; reuse it instead of piling up another tab.
+    if (const int open_pages = local_page_clients(port, 1500); open_pages > 0) {
+        log::info("[page] {} player page(s) already open on this PC; not opening another",
+                  open_pages);
+        return;
+    }
 
     const std::wstring edge = find_edge();
     if (edge.empty()) {
@@ -275,17 +443,27 @@ void LyricsPageOpener::open_page(const LyricsPageConfig& cfg) {
     HWND game     = (fg && fg_pid == GetCurrentProcessId()) ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
     const bool locked = game && LockSetForegroundWindow(LSFW_LOCK);
 
-    const auto before = visible_edge_windows();
-    const std::wstring cmd = subprocess::quote(edge) + L" " +
-                             subprocess::quote(L"--app=" + subprocess::widen(cfg.url));
-    const bool launched = launch_detached(cmd, SW_SHOWNOACTIVATE, false);
+    // "tab" (default): hand the URL to the running Edge, which adds a normal
+    // tab to the user's last-active window. That window belongs to the user,
+    // so it is never moved; only the focus is handed back to the game.
+    // "app": a separate --app window that is parked out of the game's way.
+    const bool app_mode = cfg.open_mode == "app";
+    const auto before   = visible_edge_windows();
+    const std::wstring target = subprocess::widen(cfg.url);
+    const std::wstring cmd    = subprocess::quote(edge) + L" " +
+                             (app_mode ? subprocess::quote(L"--app=" + target)
+                                       : subprocess::quote(target));
+    const bool launched = launch_outside_game(cmd, SW_SHOWNOACTIVATE, false);
     int restored        = 0;
+    int raised          = 0;
     HWND page           = nullptr;
     if (launched) {
         // Edge may still activate its window a few seconds later (cold start).
         for (int i = 0; i < 80; ++i) {
             if (wait_or_stop(100)) break;
-            if (!page) {
+            if (!app_mode) {
+                if (game && IsWindow(game) && raise_game_over_edge(game)) ++raised;
+            } else if (!page) {
                 for (HWND h : visible_edge_windows()) {
                     if (std::find(before.begin(), before.end(), h) == before.end()) {
                         page = h;
@@ -306,8 +484,9 @@ void LyricsPageOpener::open_page(const LyricsPageConfig& cfg) {
     }
     if (locked) LockSetForegroundWindow(LSFW_UNLOCK);
     if (launched)
-        log::info("[page] opened {} in an Edge app window (game {}foreground, refocused {}x)", cfg.url,
-                  game ? "" : "not ", restored);
+        log::info("[page] opened {} in {} (game {}foreground, refocused {}x, raised {}x)",
+                  cfg.url, app_mode ? "an Edge app window" : "a regular Edge tab",
+                  game ? "" : "not ", restored, raised);
 }
 
 } // namespace fh6

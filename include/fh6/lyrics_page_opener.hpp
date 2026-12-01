@@ -35,6 +35,9 @@ public:
 
     // Helpers, exposed for reuse/tests.
     static bool tcp_port_open(std::uint16_t port, int timeout_ms);
+    // Player pages this PC already has open, as counted by the lyrics service
+    // (GET /api/fh6/page-clients); -1 when it cannot be asked.
+    static int local_page_clients(std::uint16_t port, int timeout_ms);
     static std::uint16_t port_from_url(const std::string& url, std::uint16_t fallback);
 
 private:

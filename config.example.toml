@@ -49,11 +49,14 @@ background_cache   = true              # slowly cache the whole queue (one track
 #url = ""
 
 [lyrics_page]
-# Opens the player page in an Edge app window behind the game, once per game
-# session, when YouTube Music first goes on air. If the page's port is closed,
-# server_start_cmd is run hidden first (empty = never start anything).
+# Opens the player page in Edge once per game session, when YouTube Music first
+# goes on air; the game keeps the focus. open_mode = "tab" adds a normal tab to
+# your regular Edge window, "app" uses a separate app window parked on another
+# monitor (or behind the game). If the page's port is closed, server_start_cmd
+# is run hidden first (empty = never start anything).
 auto_open          = true
 url                = "http://localhost:3022/"
+open_mode          = "tab"
 server_start_cmd   = 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -File D:\codex\project\ytm-bilingual-lyrics\native-host\supervise-server.ps1'
 
 [jellyfin]

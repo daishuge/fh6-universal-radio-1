@@ -128,6 +128,7 @@ Config load_config(const std::filesystem::path& path) {
     const auto& lp = section(root, "lyrics_page");
     cfg.lyrics_page.auto_open = pick<bool>(lp, "auto_open", cfg.lyrics_page.auto_open);
     cfg.lyrics_page.url       = pick<std::string>(lp, "url", cfg.lyrics_page.url);
+    cfg.lyrics_page.open_mode = pick<std::string>(lp, "open_mode", cfg.lyrics_page.open_mode);
     cfg.lyrics_page.server_start_cmd =
         pick<std::string>(lp, "server_start_cmd", cfg.lyrics_page.server_start_cmd);
 
@@ -493,6 +494,7 @@ void save_config(const std::filesystem::path& path, const Config& cfg) {
     e.header("lyrics_page");
     e.kv("auto_open", cfg.lyrics_page.auto_open);
     e.kv("url", cfg.lyrics_page.url);
+    e.kv("open_mode", cfg.lyrics_page.open_mode);
     e.kv("server_start_cmd", cfg.lyrics_page.server_start_cmd);
 
     auto tmp  = path;

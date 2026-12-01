@@ -84,6 +84,9 @@ struct YouTubeMusicConfig {
 struct LyricsPageConfig {
     bool auto_open = true;
     std::string url = "http://localhost:3022/";
+    // "tab": a normal tab in the user's regular Edge window (default).
+    // "app": a separate Edge --app window parked out of the game's way.
+    std::string open_mode = "tab";
     // Run hidden when the page's port is closed; empty = never start anything.
     std::string server_start_cmd =
         "powershell -NoProfile -NonInteractive -WindowStyle Hidden -File "

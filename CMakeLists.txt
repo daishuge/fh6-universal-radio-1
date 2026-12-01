@@ -90,8 +90,8 @@ target_include_directories(version PRIVATE
     third_party/kiero
 )
 
-target_link_libraries(version PRIVATE ws2_32 bcrypt psapi winhttp ole32 uuid ksuser runtimeobject
-    user32 advapi32)
+target_link_libraries(version PRIVATE ws2_32 bcrypt psapi winhttp ole32 oleaut32 uuid ksuser
+    runtimeobject user32 advapi32)
 
 set_target_properties(version PROPERTIES
     OUTPUT_NAME version
@@ -149,7 +149,7 @@ if(FH6_BUILD_TESTS)
         src/lyrics_page_opener.cpp
     )
     target_include_directories(cache_queue_test PRIVATE include third_party/nlohmann)
-    target_link_libraries(cache_queue_test PRIVATE bcrypt advapi32 user32 ws2_32)
+    target_link_libraries(cache_queue_test PRIVATE bcrypt advapi32 user32 ws2_32 ole32 oleaut32 uuid)
 
     # Offline end-to-end run of the lyrics bridge: real YouTube source, ring,
     # DSP read callback and HTTP server; fake_ytdlp stands in for yt-dlp.
