@@ -236,6 +236,8 @@ Config load_config(const std::filesystem::path& path) {
         auto rs = pick<std::string>(pb, "race_start_playback", cfg.playback.race_start_playback);
         if (rs == "next" || rs == "restart" || rs == "ignore" || rs == "off")
             cfg.playback.race_start_playback = std::move(rs);
+        auto re = pick<std::string>(pb, "race_end_playback", cfg.playback.race_end_playback);
+        if (re == "next" || re == "ignore") cfg.playback.race_end_playback = std::move(re);
     }
     cfg.playback.volume_normalization =
         pick<bool>(pb, "volume_normalization", cfg.playback.volume_normalization);
@@ -473,6 +475,7 @@ void save_config(const std::filesystem::path& path, const Config& cfg) {
 
     e.header("playback");
     e.kv("race_start_playback", cfg.playback.race_start_playback);
+    e.kv("race_end_playback", cfg.playback.race_end_playback);
     e.kv("volume_normalization", cfg.playback.volume_normalization);
     e.kv("equalizer_enabled", cfg.playback.equalizer_enabled);
     e.kv_floats("equalizer_bands", std::span<const float>{cfg.playback.equalizer_bands});

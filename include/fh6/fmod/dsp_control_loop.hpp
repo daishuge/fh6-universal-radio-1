@@ -105,6 +105,9 @@ private:
 
     time_point last_r10_off_{};
     time_point last_race_event_{};
+    // race_active fell; confirmed as a real race end once it stays false.
+    bool race_end_pending_ = false;
+    time_point race_end_since_{};
     time_point last_skip_cmd_{};
     bool old_method_src_fired_ = false;
     bool old_method_pp_fired_  = false;

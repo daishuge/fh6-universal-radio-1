@@ -111,6 +111,7 @@ output_gain = 1.0
 
 [playback]
 race_start_playback  = "next"      # "next" | "restart" | "ignore" | "off" -- action when a race begins
+race_end_playback    = "ignore"    # "next" | "ignore" -- action when a race ends
 volume_normalization = false       # apply ReplayGain (local files) / EBU R128 loudnorm (YT) when on
 equalizer_enabled    = false
 equalizer_bands      = [0.0, 0.0, 0.0, 0.0, 0.0]   # 60/250/1000/4000/12000 Hz, [-6, +6] dB

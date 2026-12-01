@@ -265,6 +265,11 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
     constexpr auto kSkipCommandCooldown = 1500ms;
     constexpr auto kRaceStartDebounce   = 45s;
     constexpr auto kRaceRestartDebounce = 5s;
+    // race_active also drops for a moment while a race restarts or a loading
+    // screen flips the flags, so a race end only counts once the flag has
+    // stayed down for a few seconds, and never right after a race event.
+    constexpr auto kRaceEndConfirm  = 3s;
+    constexpr auto kRaceEndMinAfter = 20s;
 
     std::shared_ptr<const PlaybackConfig> opts;
     {
@@ -277,6 +282,7 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
         bridge_.set_station_selected(false);
         prev_r10_ = prev_race_ = prev_race_restart_ = false;
         paused_by_race_off_ = false;
+        race_end_pending_   = false;
         first_connection_   = true;
         quick_skip_armed_   = false;
         return;
@@ -343,6 +349,25 @@ void ControlLoop::run_playback_state_machines(time_point now) noexcept {
         active->play();
         paused_by_race_off_ = false;
         log::info("[ctrl] race ended -- resuming playback");
+    }
+    // --- raceEndPlayback ("next": a fresh track for the free roam) ---
+    if (race_edge_out) {
+        race_end_pending_ = true;
+        race_end_since_   = now;
+    }
+    if (game.race_active || game.race_restart) race_end_pending_ = false;
+    if (race_end_pending_ && now - race_end_since_ >= kRaceEndConfirm) {
+        race_end_pending_ = false;
+        if (opts->race_end_playback == "next" && r10 &&
+            now - last_race_event_ >= kRaceEndMinAfter &&
+            now - last_skip_cmd_ >= kSkipCommandCooldown) {
+            const bool fired = active->skip_next();
+            if (fired) {
+                ring.drain();
+                last_skip_cmd_ = now;
+            }
+            log::info("[ctrl] race ended -- {}", fired ? "advanced to next track" : "could not advance queue");
+        }
     }
     prev_race_         = game.race_active;
     prev_race_restart_ = game.race_restart;
